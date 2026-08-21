@@ -43,11 +43,69 @@ function Select({
   );
 }
 
+function ColumnPair({
+  label,
+  baseValue,
+  currValue,
+  baseCols,
+  currCols,
+  optional,
+  onChange,
+}: {
+  label: string;
+  baseValue: string;
+  currValue: string;
+  baseCols: string[];
+  currCols: string[];
+  optional?: boolean;
+  onChange: (patch: { base: string; curr: string }) => void;
+}) {
+  return (
+    <div>
+      <p className="mb-1 font-mono text-[10px] uppercase tracking-wider text-ink-400">
+        {label}
+        {optional && <span className="text-ink-600"> · optional</span>}
+      </p>
+      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
+        <select
+          value={baseValue}
+          onChange={(e) => onChange({ base: e.target.value, curr: currValue })}
+          className="w-full cursor-pointer rounded-sm border border-ink-600 bg-ink-850 px-2 py-2 font-mono text-xs text-sky-300/90 outline-none transition-colors focus:border-amber-400/70 hover:border-ink-400"
+        >
+          {optional && <option value="">— not used —</option>}
+          {baseCols.map((o) => (
+            <option key={o} value={o}>
+              {o}
+            </option>
+          ))}
+        </select>
+        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0 text-ink-500" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M4 12h15m0 0-4.5-4.5M19 12l-4.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <select
+          value={currValue}
+          onChange={(e) => onChange({ base: baseValue, curr: e.target.value })}
+          className="w-full cursor-pointer rounded-sm border border-ink-600 bg-ink-850 px-2 py-2 font-mono text-xs text-mint-300/90 outline-none transition-colors focus:border-amber-400/70 hover:border-ink-400"
+        >
+          {optional && <option value="">— not used —</option>}
+          {currCols.map((o) => (
+            <option key={o} value={o}>
+              {o}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+  );
+}
+
 export default function ConfigPanel({ cfg, onChange, base, curr }: Props) {
   const set = (patch: Partial<ReconConfig>) => onChange({ ...cfg, ...patch });
   const baseCols = base?.headers ?? [];
   const currCols = curr?.headers ?? [];
   const ready = Boolean(base && curr);
+  const fuzzy = cfg.matchMode === "fuzzy";
+  const pct = Math.round((parseFloat(cfg.threshold) || 0.85) * 100);
 
   return (
     <div className={`rounded-md border border-ink-700 bg-ink-900/70 transition-opacity duration-500 ${ready ? "opacity-100" : "pointer-events-none opacity-40"}`}>
@@ -64,15 +122,95 @@ export default function ConfigPanel({ cfg, onChange, base, curr }: Props) {
         </span>
       </div>
 
-      <div className="grid gap-5 p-5 lg:grid-cols-[1.2fr_1fr_1fr]">
-        {/* key columns */}
+      <p className="border-b border-ink-800/80 px-5 py-2.5 font-mono text-[10px] uppercase tracking-widest text-ink-500">
+        <span className="text-sky-400">■</span> baseline column <span className="mx-2 text-ink-600">→</span>
+        <span className="text-mint-400">■</span> current column — the two files may name things differently
+      </p>
+
+      <div className="grid gap-5 p-5 lg:grid-cols-[1.25fr_1fr_1fr]">
+        {/* pairing */}
         <fieldset className="space-y-3">
           <legend className="font-mono text-[10px] uppercase tracking-widest text-amber-400">Pair by key</legend>
-          <div className="grid grid-cols-2 gap-3">
-            <Select label="Baseline key" value={cfg.baseKey} options={baseCols} onChange={(v) => set({ baseKey: v })} />
-            <Select label="Current file key" value={cfg.currKey} options={currCols} onChange={(v) => set({ currKey: v })} />
+          <ColumnPair
+            label="Key / reference"
+            baseValue={cfg.baseKey}
+            currValue={cfg.currKey}
+            baseCols={baseCols}
+            currCols={currCols}
+            onChange={({ base: b, curr: c }) => set({ baseKey: b, currKey: c })}
+          />
+          <ColumnPair
+            label="Description"
+            baseValue={cfg.baseDesc}
+            currValue={cfg.currDesc}
+            baseCols={baseCols}
+            currCols={currCols}
+            optional
+            onChange={({ base: b, curr: c }) => set({ baseDesc: b, currDesc: c })}
+          />
+          <ColumnPair
+            label="Department / cost centre"
+            baseValue={cfg.baseDept}
+            currValue={cfg.currDept}
+            baseCols={baseCols}
+            currCols={currCols}
+            optional
+            onChange={({ base: b, curr: c }) => set({ baseDept: b, currDept: c })}
+          />
+
+          {/* match mode */}
+          <div className="rounded-sm border border-ink-700/80 bg-ink-850/60 p-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-ink-400">Pairing mode</span>
+              <div className="flex overflow-hidden rounded-sm border border-ink-600">
+                <button
+                  type="button"
+                  onClick={() => set({ matchMode: "exact" })}
+                  className={`px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider transition-colors ${
+                    !fuzzy ? "bg-sky-400/15 text-sky-400" : "text-ink-400 hover:text-ink-200"
+                  }`}
+                >
+                  Strict
+                </button>
+                <button
+                  type="button"
+                  onClick={() => set({ matchMode: "fuzzy" })}
+                  className={`border-l border-ink-600 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider transition-colors ${
+                    fuzzy ? "bg-amber-400/15 text-amber-400" : "text-ink-400 hover:text-ink-200"
+                  }`}
+                >
+                  Fuzzy ≈
+                </button>
+              </div>
+            </div>
+            {fuzzy ? (
+              <div className="mt-3 space-y-1.5">
+                <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-ink-400">
+                  <span>Accept from</span>
+                  <span className="tabular-nums text-amber-400">≥ {pct}% similar</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.6}
+                  max={0.95}
+                  step={0.05}
+                  value={parseFloat(cfg.threshold) || 0.85}
+                  onChange={(e) => set({ threshold: e.target.value })}
+                  className="w-full accent-amber-400"
+                  aria-label="Fuzzy similarity threshold"
+                />
+                <p className="font-mono text-[10px] leading-relaxed text-ink-500">
+                  Scores key + dept + description together, so “EPI-Cards” still pairs with
+                  “EPI2333 EPI-Cards” — and the wording delta is reported, not swallowed.
+                </p>
+              </div>
+            ) : (
+              <p className="mt-2 font-mono text-[10px] leading-relaxed text-ink-500">
+                Only normalised-key equality pairs items (“ECAP 1041” = “ECAP-1041”). Anything
+                renamed is flagged as missing.
+              </p>
+            )}
           </div>
-          <Select label="Description column" value={cfg.baseDesc} options={baseCols} optional onChange={(v) => set({ baseDesc: v })} />
         </fieldset>
 
         {/* scope rule */}
@@ -119,14 +257,23 @@ export default function ConfigPanel({ cfg, onChange, base, curr }: Props) {
         {/* status & amount */}
         <fieldset className="space-y-3">
           <legend className="font-mono text-[10px] uppercase tracking-widest text-amber-400">Status &amp; amounts</legend>
-          <div className="grid grid-cols-2 gap-3">
-            <Select label="Baseline status" value={cfg.baseStatus} options={baseCols} onChange={(v) => set({ baseStatus: v })} />
-            <Select label="Current status" value={cfg.currStatus} options={currCols} onChange={(v) => set({ currStatus: v })} />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <Select label="Baseline amount" value={cfg.baseAmount} options={baseCols} optional onChange={(v) => set({ baseAmount: v })} />
-            <Select label="Current amount" value={cfg.currAmount} options={currCols} optional onChange={(v) => set({ currAmount: v })} />
-          </div>
+          <ColumnPair
+            label="Status"
+            baseValue={cfg.baseStatus}
+            currValue={cfg.currStatus}
+            baseCols={baseCols}
+            currCols={currCols}
+            onChange={({ base: b, curr: c }) => set({ baseStatus: b, currStatus: c })}
+          />
+          <ColumnPair
+            label="Amount"
+            baseValue={cfg.baseAmount}
+            currValue={cfg.currAmount}
+            baseCols={baseCols}
+            currCols={currCols}
+            optional
+            onChange={({ base: b, curr: c }) => set({ baseAmount: b, currAmount: c })}
+          />
           <div>
             <span className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-ink-400">Amount tolerance</span>
             <input

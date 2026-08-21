@@ -34,8 +34,8 @@ export default function PythonSection() {
     {
       n: "02",
       title: "Run the check",
-      body: "Point it at the baseline and the current-period file. Column names, cutoff date, open statuses and tolerance are all flags.",
-      cmd: 'python ecap_recon.py "Ecap_Exceptions_Baseline.xlsx" "Open_Items_Current.xlsx" --cutoff 2026-04-01',
+      body: "Point it at the baseline and the current-period file. If the files name columns differently, map each side (--base-* / --curr-*). Fuzzy pairing is on by default, so “EPI-Cards” still matches “EPI2333 EPI-Cards”; cutoff, statuses and tolerance are all flags.",
+      cmd: 'python ecap_recon.py "Ecap_Exceptions_Baseline.xlsx" "Open_Items_Current.xlsx" --base-key "Ecap Ref" --curr-key "Ref No" --cutoff 2026-04-01',
     },
     {
       n: "03",

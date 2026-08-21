@@ -30,7 +30,7 @@ function useReveal() {
 const RUN_STEPS = [
   "Reading baseline workbook…",
   "Indexing current file keys…",
-  "Pairing items & applying the rule…",
+  "Pairing items — exact first, then fuzzy…",
   "Writing the exception report…",
 ];
 
@@ -292,7 +292,7 @@ export default function App() {
             n="02"
             kicker="define the rule"
             title="Tell it what counts as an exception"
-            sub="Columns are auto-detected from the headers — tweak anything. The date cutoff is the classic period gate: only items opened before that date are in scope."
+            sub="The two files rarely name columns alike — each side is auto-detected and mapped independently. Fuzzy pairing is on by default, so “EPI-Cards” still matches “EPI2333 EPI-Cards” over there."
           />
           {cfg ? (
             <ConfigPanel cfg={cfg} onChange={setCfg} base={base} curr={curr} />
@@ -309,7 +309,7 @@ export default function App() {
             n="03"
             kicker="run & review"
             title="Fire the reconciliation"
-            sub="Every baseline row is paired by key, checked against the scope rule, and bucketed: missing, status changed, value moved, matched — or out of scope."
+            sub="Every baseline row is paired by key — exact, then fuzzy — checked against the scope rule, and bucketed: missing, status changed, value moved, matched — or out of scope."
           />
 
           <div className="flex flex-wrap items-center gap-4">

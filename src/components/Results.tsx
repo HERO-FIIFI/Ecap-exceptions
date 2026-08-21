@@ -55,11 +55,13 @@ function Stat({
   value,
   accent,
   big,
+  foot,
 }: {
   label: string;
   value: number;
   accent?: string;
   big?: boolean;
+  foot?: string;
 }) {
   const n = useCountUp(value);
   return (
@@ -68,11 +70,12 @@ function Stat({
       <p className={`font-display font-bold tabular-nums ${big ? "text-6xl" : "text-3xl"} ${accent ?? "text-ink-100"}`}>
         {n}
       </p>
+      {foot && <p className="mt-0.5 font-mono text-[10px] text-amber-400/90">{foot}</p>}
     </div>
   );
 }
 
-type Filter = "all" | Category;
+type Filter = "all" | "fuzzy" | Category;
 
 export default function Results({ result, cfg }: { result: ReconResult; cfg: ReconConfig }) {
   const [filter, setFilter] = useState<Filter>("all");
@@ -82,20 +85,23 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
   const s = result.summary;
   const flagged = s.exceptions + s.statusChanged + s.valueDiff;
 
-  const filters: { key: Filter; label: string; count: number; meta?: (typeof CATEGORY_META)[keyof typeof CATEGORY_META] }[] = [
+  const filters: { key: Filter; label: string; count: number; dot?: string; meta?: (typeof CATEGORY_META)[keyof typeof CATEGORY_META] }[] = [
     { key: "all", label: "All baseline rows", count: s.baselineRows },
     { key: "exception", label: "Exceptions", count: s.exceptions, meta: CATEGORY_META.exception },
     { key: "status_changed", label: "Status changed", count: s.statusChanged, meta: CATEGORY_META.status_changed },
     { key: "value_diff", label: "Value Δ", count: s.valueDiff, meta: CATEGORY_META.value_diff },
     { key: "matched", label: "Matched", count: s.matched, meta: CATEGORY_META.matched },
+    { key: "fuzzy", label: "Fuzzy pairs", count: s.fuzzyMatches, dot: "bg-amber-400" },
     { key: "out_of_scope", label: "Out of scope", count: s.outOfScope },
   ];
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return result.rows.filter((r) => {
-      if (filter !== "all" && r.category !== filter) return false;
-      if (q && !`${r.key} ${r.description} ${r.baseStatus} ${r.currStatus}`.toLowerCase().includes(q)) return false;
+      if (filter === "fuzzy") {
+        if (r.matchKind !== "fuzzy") return false;
+      } else if (filter !== "all" && r.category !== filter) return false;
+      if (q && !`${r.key} ${r.currKey ?? ""} ${r.description} ${r.baseStatus} ${r.currStatus} ${r.fieldDiffs.map((d) => `${d.base} ${d.curr}`).join(" ")}`.toLowerCase().includes(q)) return false;
       return true;
     });
   }, [result.rows, filter, query]);
@@ -133,7 +139,8 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
               : "Clean reconciliation — every in-scope item is accounted for"}
           </p>
           <p className="font-mono text-[11px] text-ink-300">
-            Rule: {ruleSentence(cfg)} · {s.newInCurrent} item{s.newInCurrent === 1 ? "" : "s"} appear only in the current file · run {result.ranAt}
+            Rule: {ruleSentence(cfg)} · pairing: {cfg.matchMode === "fuzzy" ? `fuzzy ≥ ${Math.round((parseFloat(cfg.threshold) || 0.85) * 100)}%` : "strict"}
+            {s.fuzzyMatches > 0 ? ` · ${s.fuzzyMatches} fuzzy-matched` : ""} · {s.newInCurrent} item{s.newInCurrent === 1 ? "" : "s"} only in the current file · run {result.ranAt}
           </p>
         </div>
         <button
@@ -153,7 +160,12 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
         <Stat label="Exceptions — missing" value={s.exceptions} accent="text-coral-400" big />
         <Stat label="Status changed" value={s.statusChanged} accent="text-amber-400" />
         <Stat label="Amount variance" value={s.valueDiff} accent="text-sky-400" />
-        <Stat label="Matched" value={s.matched} accent="text-mint-400" />
+        <Stat
+          label="Matched"
+          value={s.matched}
+          accent="text-mint-400"
+          foot={s.fuzzyMatches > 0 ? `${s.fuzzyMatches} via fuzzy pairing` : undefined}
+        />
         <Stat label="In scope" value={s.inScope} />
         <Stat label="Out of scope" value={s.outOfScope} accent="text-ink-300" />
         <Stat label="New in current file" value={s.newInCurrent} accent="text-ink-300" />
@@ -176,11 +188,13 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
                 active
                   ? f.meta
                     ? f.meta.badge
-                    : "border-ink-200/60 bg-ink-100/10 text-ink-100"
+                    : f.key === "fuzzy"
+                      ? "border-amber-400/50 bg-amber-400/10 text-amber-400"
+                      : "border-ink-200/60 bg-ink-100/10 text-ink-100"
                   : "border-ink-700 bg-ink-900/60 text-ink-300 hover:border-ink-500 hover:text-ink-100"
               }`}
             >
-              {f.meta && <span className={`h-1.5 w-1.5 rounded-full ${f.meta.dot}`} />}
+              {(f.meta || f.dot) && <span className={`h-1.5 w-1.5 rounded-full ${f.meta ? f.meta.dot : f.dot}`} />}
               {f.label}
               <span className={`tabular-nums ${active ? "" : "text-ink-500"}`}>{f.count}</span>
             </button>
@@ -194,7 +208,7 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search key, description…"
+            placeholder="Search key, dept, description…"
             className="w-full rounded-sm border border-ink-700 bg-ink-900/70 py-2 pl-8 pr-3 font-mono text-xs text-ink-100 outline-none transition-colors placeholder:text-ink-500 focus:border-sky-400/60"
           />
         </div>
@@ -203,7 +217,7 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
       {/* table */}
       <div className="overflow-hidden rounded-md border border-ink-700 bg-ink-900/70">
         <div className="code-scroll overflow-x-auto">
-          <table className="recon-table w-full min-w-[880px] text-left text-sm">
+          <table className="recon-table w-full min-w-[920px] text-left text-sm">
             <thead>
               <tr className="border-b border-ink-700 bg-ink-850/90 font-mono text-[10px] uppercase tracking-widest text-ink-400">
                 <th className="px-4 py-3 font-medium">Key</th>
@@ -225,13 +239,24 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
               )}
               {visible.map((r, i) => {
                 const meta = r.category === "out_of_scope" ? null : CATEGORY_META[r.category];
+                const keyRewritten =
+                  r.currKey != null &&
+                  r.currKey.replace(/[^a-z0-9]/gi, "").toLowerCase() !==
+                    r.key.replace(/[^a-z0-9]/gi, "").toLowerCase();
                 return (
                   <tr
                     key={`${r.key}-${i}`}
                     className="animate-row-in border-b border-ink-800/80 last:border-0"
                     style={{ animationDelay: `${Math.min(i * 25, 400)}ms` }}
                   >
-                    <td className="px-4 py-2.5 font-mono text-xs font-semibold text-ink-100">{r.key}</td>
+                    <td className="px-4 py-2.5">
+                      <span className="font-mono text-xs font-semibold text-ink-100">{r.key}</span>
+                      {keyRewritten && (
+                        <span className="mt-0.5 block font-mono text-[10px] text-amber-400/90" title="Key as written in the current file">
+                          → {r.currKey}
+                        </span>
+                      )}
+                    </td>
                     <td className={`max-w-[280px] truncate px-4 py-2.5 text-xs ${r.category === "out_of_scope" ? "text-ink-500" : "text-ink-200"}`} title={r.description}>
                       {r.description || "—"}
                     </td>
@@ -259,14 +284,32 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
                       )}
                     </td>
                     <td className="px-4 py-2.5">
-                      {meta ? (
-                        <span className={`inline-flex items-center gap-1.5 rounded-sm border px-2 py-1 font-mono text-[10px] uppercase tracking-wider ${meta.badge}`}>
-                          <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                          {meta.short}
-                        </span>
-                      ) : (
-                        <span className="font-mono text-[10px] uppercase tracking-wider text-ink-500">skipped</span>
-                      )}
+                      <div className="flex flex-col items-start gap-1">
+                        {meta ? (
+                          <span className={`inline-flex items-center gap-1.5 rounded-sm border px-2 py-1 font-mono text-[10px] uppercase tracking-wider ${meta.badge}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+                            {meta.short}
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[10px] uppercase tracking-wider text-ink-500">skipped</span>
+                        )}
+                        {r.matchKind === "fuzzy" && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-sm border border-amber-400/40 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-amber-400"
+                            title="Paired by fuzzy similarity, not exact key"
+                          >
+                            ≈ {Math.round((r.matchScore ?? 0) * 100)}% match
+                          </span>
+                        )}
+                        {r.fieldDiffs.length > 0 && (
+                          <span
+                            className="inline-flex cursor-help items-center gap-1 rounded-sm border border-sky-400/40 bg-sky-400/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-sky-400"
+                            title={r.fieldDiffs.map((d) => `${d.field}: “${d.base}” → “${d.curr}”`).join("\n")}
+                          >
+                            Δ {r.fieldDiffs.map((d) => d.field).join(" · ")}
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );

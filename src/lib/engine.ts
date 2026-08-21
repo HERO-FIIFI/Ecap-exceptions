@@ -11,6 +11,14 @@ export type Category =
   | "matched" // found, identical
   | "out_of_scope"; // filtered out by the date / status rule
 
+export type MatchKind = "exact" | "fuzzy";
+
+export interface FieldDiff {
+  field: string; // dept / desc — same item, wording differs
+  base: string;
+  curr: string;
+}
+
 export interface RowResult {
   key: string;
   description: string;
@@ -22,6 +30,10 @@ export interface RowResult {
   currAmount: number | null;
   variance: number | null;
   category: Category;
+  currKey: string | null; // key as written in the current file
+  matchKind: MatchKind | null;
+  matchScore: number | null; // 0..1 similarity of the pairing
+  fieldDiffs: FieldDiff[]; // e.g. dept: "EPI-Cards" -> "EPI2333 EPI-Cards"
 }
 
 export interface ReconSummary {
@@ -29,6 +41,7 @@ export interface ReconSummary {
   currentRows: number;
   inScope: number;
   matched: number;
+  fuzzyMatches: number;
   exceptions: number;
   statusChanged: number;
   valueDiff: number;
@@ -60,10 +73,15 @@ export interface ReconConfig {
   baseAmount: string;
   currAmount: string;
   baseDesc: string;
+  currDesc: string;
+  baseDept: string; // optional — department / cost centre / team
+  currDept: string;
   cutoff: string; // yyyy-mm-dd
   openStatuses: string; // comma separated
   tolerance: string; // numeric string
   dateFilterOn: boolean;
+  matchMode: MatchKind | "exact"; // "exact" | "fuzzy"
+  threshold: string; // fuzzy acceptance, 0..1
 }
 
 /* ------------------------------------------------------------------ */
@@ -119,15 +137,24 @@ function colLetter(i: number): string {
 }
 
 /* ------------------------------------------------------------------ */
-/* Auto-detection of columns                                           */
+/* Auto-detection of columns (each file mapped independently)          */
 /* ------------------------------------------------------------------ */
 
-const RULES: [keyof Pick<ReconConfig, "baseKey" | "baseDate" | "baseStatus" | "baseAmount" | "baseDesc">, RegExp][] = [
+type DetectField =
+  | "baseKey"
+  | "baseDate"
+  | "baseStatus"
+  | "baseAmount"
+  | "baseDesc"
+  | "baseDept";
+
+const RULES: [DetectField, RegExp][] = [
   ["baseKey", /(item|ref|id|number|no\.?|key|ticket|case)/i],
   ["baseDate", /(date|opened|created|logged|raised)/i],
   ["baseStatus", /(status|state|stage)/i],
   ["baseAmount", /(amount|value|amt|balance|exposure)/i],
   ["baseDesc", /(desc|item|name|memo|title|narrative|detail)/i],
+  ["baseDept", /(dept|department|cost.?cent|business.?unit|team|owner|desk|book)/i],
 ];
 
 export function autoConfig(base: WorkbookData, curr: WorkbookData): ReconConfig {
@@ -141,10 +168,15 @@ export function autoConfig(base: WorkbookData, curr: WorkbookData): ReconConfig 
     baseAmount: "",
     currAmount: "",
     baseDesc: "",
+    currDesc: "",
+    baseDept: "",
+    currDept: "",
     cutoff: "2026-04-01",
     openStatuses: "Open, Pending, In Progress",
     tolerance: "0.01",
     dateFilterOn: true,
+    matchMode: "fuzzy",
+    threshold: "0.85",
   };
   const pick = (headers: string[], re: RegExp) =>
     headers.find((h) => re.test(h)) ?? "";
@@ -164,8 +196,12 @@ export function autoConfig(base: WorkbookData, curr: WorkbookData): ReconConfig 
     } else if (field === "baseAmount") {
       cfg.baseAmount = bh;
       cfg.currAmount = ch || bh;
-    } else {
+    } else if (field === "baseDesc") {
       cfg.baseDesc = bh;
+      cfg.currDesc = ch || bh;
+    } else {
+      cfg.baseDept = bh;
+      cfg.currDept = ch || bh;
     }
   }
   return cfg;
@@ -223,8 +259,75 @@ export function fmtNum(n: number | null): string {
 }
 
 /* ------------------------------------------------------------------ */
+/* Fuzzy similarity                                                    */
+/* ------------------------------------------------------------------ */
+
+const normKey = (s: unknown) =>
+  String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+const keyTokens = (s: unknown): Set<string> =>
+  new Set(
+    String(s ?? "")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean)
+  );
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  let prev = new Array<number>(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    const cur: number[] = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(
+        prev[j] + 1,
+        cur[j - 1] + 1,
+        prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+/**
+ * Similarity between two cell values, tolerant to punctuation, case and
+ * extra tokens: "EPI-Cards" vs "EPI2333 EPI-Cards" -> 0.95.
+ * 1 = identical once normalised, 0.95 = token containment, else Levenshtein.
+ */
+export function similarity(a: unknown, b: unknown): number {
+  const na = normKey(a);
+  const nb = normKey(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const ta = keyTokens(a);
+  const tb = keyTokens(b);
+  if (ta.size && tb.size) {
+    const aInB = [...ta].every((t) => tb.has(t));
+    const bInA = [...tb].every((t) => ta.has(t));
+    if (aInB || bInA) return 0.95;
+  }
+  const A = na.slice(0, 80);
+  const B = nb.slice(0, 80);
+  return Math.max(0, 1 - levenshtein(A, B) / Math.max(A.length, B.length));
+}
+
+/* ------------------------------------------------------------------ */
 /* The reconciliation itself                                           */
 /* ------------------------------------------------------------------ */
+
+interface Cand {
+  idx: number;
+  row: Record<string, unknown>;
+  nk: string;
+  tokens: Set<string>;
+  dept: string;
+  desc: string;
+}
 
 export function reconcile(
   base: WorkbookData,
@@ -240,15 +343,91 @@ export function reconcile(
   const cutoff = cfg.cutoff ? new Date(cfg.cutoff + "T00:00:00") : null;
   const tol = parseFloat(cfg.tolerance) || 0;
 
-  // index current file by normalized key
-  const currByKey = new Map<string, Record<string, unknown>>();
-  for (const r of curr.rows) {
-    const k = norm(r[cfg.currKey]);
-    if (k && !currByKey.has(k)) currByKey.set(k, r);
+  const fuzzyOn = cfg.matchMode === "fuzzy";
+  const hasDept = Boolean(cfg.baseDept && cfg.currDept);
+  const hasDesc = Boolean(cfg.baseDesc && cfg.currDesc);
+  // signal weights for the combined fuzzy score
+  const wKey = hasDept && hasDesc ? 0.6 : hasDept || hasDesc ? 0.7 : 1;
+  const wDept = hasDept ? (hasDesc ? 0.25 : 0.3) : 0;
+  const wDesc = hasDesc ? 0.15 : 0;
+  // with only a key signal, demand a stricter bar so one-digit-off
+  // reference numbers don't pair up by accident
+  const rawThreshold = parseFloat(cfg.threshold) || 0.85;
+  const threshold = hasDept || hasDesc ? rawThreshold : Math.max(rawThreshold, 0.9);
+
+  // index current file (columns may be named differently over there)
+  const cands: Cand[] = curr.rows.map((row, idx) => ({
+    idx,
+    row,
+    nk: normKey(row[cfg.currKey]),
+    tokens: keyTokens(row[cfg.currKey]),
+    dept: String(row[cfg.currDept] ?? ""),
+    desc: String(row[cfg.currDesc] ?? ""),
+  }));
+  const byNk = new Map<string, Cand>();
+  for (const c of cands) if (c.nk && !byNk.has(c.nk)) byNk.set(c.nk, c);
+  const used = new Set<number>();
+
+  function findMatch(
+    keyRaw: string,
+    deptRaw: string,
+    descRaw: string
+  ): { cand: Cand; score: number; kind: MatchKind } | null {
+    // fast path: normalised-key equality ("ECAP 1041" == "ECAP-1041")
+    const nk = normKey(keyRaw);
+    if (nk) {
+      const fast = byNk.get(nk);
+      if (fast && !used.has(fast.idx)) return { cand: fast, score: 1, kind: "exact" };
+    }
+    if (!fuzzyOn) return null;
+
+    const bTokens = keyTokens(keyRaw);
+    const bLen = nk.length;
+    let best: Cand | null = null;
+    let bestScore = 0;
+
+    for (const c of cands) {
+      if (used.has(c.idx)) continue;
+
+      // cheap upper bound on the key similarity -> prune hopeless pairs
+      let keyUpper = 0;
+      let tokenIncl = false;
+      if (bLen && c.nk.length) {
+        if (bTokens.size && c.tokens.size) {
+          tokenIncl =
+            [...bTokens].every((t) => c.tokens.has(t)) ||
+            [...c.tokens].every((t) => bTokens.has(t));
+        }
+        keyUpper = tokenIncl
+          ? 0.95
+          : Math.min(bLen, c.nk.length) / Math.max(bLen, c.nk.length);
+      }
+      const upper = wKey * keyUpper + wDept + wDesc;
+      if (upper < threshold) continue;
+
+      const keySim = tokenIncl
+        ? 0.95
+        : nk && c.nk
+          ? similarity(keyRaw, c.row[cfg.currKey])
+          : 0;
+      const score =
+        wKey * keySim +
+        (wDept ? wDept * similarity(deptRaw, c.dept) : 0) +
+        (wDesc ? wDesc * similarity(descRaw, c.desc) : 0);
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    if (best && bestScore >= threshold)
+      return { cand: best, score: bestScore, kind: "fuzzy" };
+    return null;
   }
 
   const rows: RowResult[] = [];
   let matched = 0,
+    fuzzyMatches = 0,
     exceptions = 0,
     statusChanged = 0,
     valueDiff = 0,
@@ -260,6 +439,7 @@ export function reconcile(
     const date = toDate(r[cfg.baseDate]);
     const baseStatus = String(r[cfg.baseStatus] ?? "").trim();
     const baseAmount = cfg.baseAmount ? toNumber(r[cfg.baseAmount]) : null;
+    const description = cfg.baseDesc ? String(r[cfg.baseDesc] ?? "").trim() : "";
 
     // scope rule: open before the cutoff date
     const isOpen = openVals.size === 0 || openVals.has(norm(baseStatus));
@@ -270,7 +450,7 @@ export function reconcile(
       outOfScope++;
       rows.push({
         key,
-        description: String(r[cfg.baseDesc] ?? "").trim(),
+        description,
         dateRaw: String(r[cfg.baseDate] ?? ""),
         date,
         baseStatus,
@@ -279,18 +459,24 @@ export function reconcile(
         currAmount: null,
         variance: null,
         category: "out_of_scope",
+        currKey: null,
+        matchKind: null,
+        matchScore: null,
+        fieldDiffs: [],
       });
       continue;
     }
 
     inScope++;
-    const hit = currByKey.get(norm(key));
+    const deptRaw = hasDept ? String(r[cfg.baseDept] ?? "") : "";
+    const descRaw = hasDesc ? String(r[cfg.baseDesc] ?? "") : "";
+    const hit = findMatch(key, deptRaw, descRaw);
 
     if (!hit) {
       exceptions++;
       rows.push({
         key,
-        description: String(r[cfg.baseDesc] ?? "").trim(),
+        description,
         dateRaw: String(r[cfg.baseDate] ?? ""),
         date,
         baseStatus,
@@ -299,20 +485,42 @@ export function reconcile(
         currAmount: null,
         variance: null,
         category: "exception",
+        currKey: null,
+        matchKind: null,
+        matchScore: null,
+        fieldDiffs: [],
       });
       continue;
     }
 
-    const currStatus = String(hit[cfg.currStatus] ?? "").trim();
-    const currAmount = cfg.currAmount ? toNumber(hit[cfg.currAmount]) : null;
+    used.add(hit.cand.idx);
+    const cRow = hit.cand.row;
+    const currKeyRaw = String(cRow[cfg.currKey] ?? "").trim();
+    const currStatus = String(cRow[cfg.currStatus] ?? "").trim();
+    const currAmount = cfg.currAmount ? toNumber(cRow[cfg.currAmount]) : null;
     const variance =
       baseAmount != null && currAmount != null ? currAmount - baseAmount : null;
+
+    // same item, wording not entirely identical -> surface the deltas
+    const fieldDiffs: FieldDiff[] = [];
+    if (hasDept) {
+      const b = String(r[cfg.baseDept] ?? "").trim();
+      const c = String(cRow[cfg.currDept] ?? "").trim();
+      if ((b || c) && norm(b) !== norm(c)) fieldDiffs.push({ field: "dept", base: b, curr: c });
+    }
+    if (hasDesc) {
+      const b = String(r[cfg.baseDesc] ?? "").trim();
+      const c = String(cRow[cfg.currDesc] ?? "").trim();
+      if ((b || c) && norm(b) !== norm(c)) fieldDiffs.push({ field: "desc", base: b, curr: c });
+    }
+
+    if (hit.kind === "fuzzy") fuzzyMatches++;
 
     if (norm(currStatus) !== norm(baseStatus)) {
       statusChanged++;
       rows.push({
         key,
-        description: String(r[cfg.baseDesc] ?? "").trim(),
+        description,
         dateRaw: String(r[cfg.baseDate] ?? ""),
         date,
         baseStatus,
@@ -321,12 +529,16 @@ export function reconcile(
         currAmount,
         variance,
         category: "status_changed",
+        currKey: currKeyRaw,
+        matchKind: hit.kind,
+        matchScore: hit.score,
+        fieldDiffs,
       });
     } else if (variance != null && Math.abs(variance) > tol) {
       valueDiff++;
       rows.push({
         key,
-        description: String(r[cfg.baseDesc] ?? "").trim(),
+        description,
         dateRaw: String(r[cfg.baseDate] ?? ""),
         date,
         baseStatus,
@@ -335,12 +547,16 @@ export function reconcile(
         currAmount,
         variance,
         category: "value_diff",
+        currKey: currKeyRaw,
+        matchKind: hit.kind,
+        matchScore: hit.score,
+        fieldDiffs,
       });
     } else {
       matched++;
       rows.push({
         key,
-        description: String(r[cfg.baseDesc] ?? "").trim(),
+        description,
         dateRaw: String(r[cfg.baseDate] ?? ""),
         date,
         baseStatus,
@@ -349,14 +565,18 @@ export function reconcile(
         currAmount,
         variance,
         category: "matched",
+        currKey: currKeyRaw,
+        matchKind: hit.kind,
+        matchScore: hit.score,
+        fieldDiffs,
       });
     }
   }
 
-  // items present only in the current file
-  const baseKeys = new Set(base.rows.map((r) => norm(r[cfg.baseKey])));
-  const newInCurrent = curr.rows.filter(
-    (r) => !baseKeys.has(norm(r[cfg.currKey]))
+  // items present only in the current file (never paired, unknown key)
+  const baseNks = new Set(base.rows.map((r) => normKey(r[cfg.baseKey])));
+  const newInCurrent = cands.filter(
+    (c) => !used.has(c.idx) && !baseNks.has(c.nk)
   ).length;
 
   // sort: exceptions first, then changes, diffs, matched, out of scope
@@ -376,6 +596,7 @@ export function reconcile(
       currentRows: curr.rows.length,
       inScope,
       matched,
+      fuzzyMatches,
       exceptions,
       statusChanged,
       valueDiff,
@@ -407,6 +628,7 @@ const CATEGORY_LABEL: Record<Category, string> = {
 export function exportResults(result: ReconResult, cfg: ReconConfig) {
   const body = result.rows.map((r) => ({
     "Item Key": r.key,
+    "Current File Key": r.currKey ?? "",
     Description: r.description,
     "Open Date": r.date ? r.date.toISOString().slice(0, 10) : r.dateRaw,
     "Baseline Status": r.baseStatus,
@@ -414,6 +636,10 @@ export function exportResults(result: ReconResult, cfg: ReconConfig) {
     "Baseline Amount": r.baseAmount ?? "",
     "Current Amount": r.currAmount ?? "",
     Variance: r.variance ?? "",
+    Match: r.matchKind ? `${r.matchKind}${r.matchScore != null && r.matchScore < 1 ? ` ${Math.round(r.matchScore * 100)}%` : ""}` : "",
+    "Field Differences": r.fieldDiffs
+      .map((d) => `${d.field}: "${d.base}" -> "${d.curr}"`)
+      .join("; "),
     Category: CATEGORY_LABEL[r.category],
   }));
 
@@ -421,11 +647,13 @@ export function exportResults(result: ReconResult, cfg: ReconConfig) {
     ["Ecap Recon — reconciliation report", ""],
     ["Run at", result.ranAt],
     ["Rule", ruleSentence(cfg)],
+    ["Pairing mode", cfg.matchMode === "fuzzy" ? `fuzzy (accept ≥ ${Math.round((parseFloat(cfg.threshold) || 0.85) * 100)}%)` : "strict key equality"],
     ["", ""],
     ["Baseline rows", result.summary.baselineRows],
     ["Current file rows", result.summary.currentRows],
     ["In scope", result.summary.inScope],
     ["Matched", result.summary.matched],
+    ["…of which fuzzy-matched", result.summary.fuzzyMatches],
     ["Exceptions (missing)", result.summary.exceptions],
     ["Status changed", result.summary.statusChanged],
     ["Amount variance", result.summary.valueDiff],
@@ -435,7 +663,7 @@ export function exportResults(result: ReconResult, cfg: ReconConfig) {
 
   const wb = XLSX.utils.book_new();
   const wsSummary = XLSX.utils.aoa_to_sheet(summary as (string | number)[][]);
-  wsSummary["!cols"] = [{ wch: 30 }, { wch: 40 }];
+  wsSummary["!cols"] = [{ wch: 30 }, { wch: 44 }];
   XLSX.utils.book_append_sheet(wb, wsSummary, "Summary");
   const wsAll = XLSX.utils.json_to_sheet(body);
   XLSX.utils.book_append_sheet(wb, wsAll, "All results");
