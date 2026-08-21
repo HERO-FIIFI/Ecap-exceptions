@@ -75,19 +75,59 @@ export default function App() {
     }
   };
 
+  const runWith = useCallback(
+    (b: WorkbookData, c: WorkbookData, g: ReconConfig) => {
+      if (runStep >= 0) return;
+      setResult(null);
+      RUN_STEPS.forEach((_, i) => {
+        timers.current.push(window.setTimeout(() => setRunStep(i), i * 480));
+      });
+      timers.current.push(
+        window.setTimeout(() => {
+          setResult(reconcile(b, c, g));
+          setRunStep(-1);
+        }, RUN_STEPS.length * 480 + 250)
+      );
+    },
+    [runStep]
+  );
+
   const run = useCallback(() => {
-    if (!base || !curr || !cfg || runStep >= 0) return;
-    setResult(null);
-    RUN_STEPS.forEach((_, i) => {
-      timers.current.push(window.setTimeout(() => setRunStep(i), i * 480));
-    });
-    timers.current.push(
-      window.setTimeout(() => {
-        setResult(reconcile(base, curr, cfg));
-        setRunStep(-1);
-      }, RUN_STEPS.length * 480 + 250)
-    );
-  }, [base, curr, cfg, runStep]);
+    if (!base || !curr || !cfg) return;
+    runWith(base, curr, cfg);
+  }, [base, curr, cfg, runWith]);
+
+  const startDemo = useCallback(() => {
+    const b = sampleBaseline;
+    const c = sampleCurrent;
+    const g = autoConfig(b, c);
+    setBase(b);
+    setCurr(c);
+    setCfg(g);
+    runWith(b, c, g);
+  }, [runWith]);
+
+  // auto-demo on first load: load both samples, run the matcher, land on results
+  const demoFired = useRef(false);
+  useEffect(() => {
+    if (demoFired.current) return;
+    demoFired.current = true;
+    const t1 = window.setTimeout(() => {
+      const b = sampleBaseline;
+      const c = sampleCurrent;
+      const g = autoConfig(b, c);
+      setBase(b);
+      setCurr(c);
+      setCfg(g);
+    }, 650);
+    const t2 = window.setTimeout(() => {
+      runWith(sampleBaseline, sampleCurrent, autoConfig(sampleBaseline, sampleCurrent));
+    }, 1050);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [runWith]);
 
   const running = runStep >= 0;
   const ready = Boolean(base && curr && cfg);
@@ -121,6 +161,20 @@ export default function App() {
               <span className="h-1.5 w-1.5 rounded-full bg-mint-400" style={{ animation: "pulse-dot 2.2s ease-in-out infinite" }} />
               runs 100% in your browser
             </span>
+            <button
+              onClick={startDemo}
+              disabled={running}
+              className="group flex items-center gap-2 rounded-sm border border-amber-400/50 bg-amber-400/10 px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-amber-400 transition-all hover:bg-amber-400/20 active:scale-95 disabled:cursor-wait disabled:opacity-40"
+            >
+              <svg viewBox="0 0 24 24" className={`h-3 w-3 ${running ? "animate-spin" : "transition-transform group-hover:scale-125"}`} fill="currentColor">
+                {running ? (
+                  <path d="M12 3a9 9 0 1 0 9 9" stroke="currentColor" strokeWidth="2.4" fill="none" strokeLinecap="round" />
+                ) : (
+                  <path d="M7 4.5v15l13-7.5-13-7.5Z" />
+                )}
+              </svg>
+              {running ? "running…" : "demo run"}
+            </button>
             <a
               href="#automate"
               className="rounded-sm border border-ink-600 px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-ink-200 transition-colors hover:border-mint-400/60 hover:text-mint-400"
@@ -234,6 +288,12 @@ export default function App() {
               </div>
             </div>
           </div>
+          <p className="mt-4 flex items-center gap-2 font-mono text-[11px] tracking-wide text-ink-400">
+            <span className={`h-1.5 w-1.5 rounded-full ${running ? "bg-amber-400" : "bg-mint-400"}`} style={{ animation: "pulse-dot 2s ease-in-out infinite" }} />
+            {running
+              ? "matcher running on the sample datasets…"
+              : "the sample run fires automatically on load — hit “demo run” up top to replay it with your own pacing"}
+          </p>
         </section>
 
         {/* ---------- 01 load ---------- */}
