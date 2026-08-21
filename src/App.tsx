@@ -3,7 +3,7 @@ import FileDrop from "./components/FileDrop";
 import ConfigPanel from "./components/ConfigPanel";
 import Results from "./components/Results";
 import PythonSection from "./components/PythonSection";
-import type { ReconConfig, ReconResult, WorkbookData } from "./lib/engine";
+import type { CoverageResult, ReconConfig, WorkbookData } from "./lib/engine";
 import { autoConfig, reconcile } from "./lib/engine";
 import { sampleBaseline, sampleCurrent } from "./lib/samples";
 
@@ -28,10 +28,10 @@ function useReveal() {
 }
 
 const RUN_STEPS = [
-  "Reading baseline workbook…",
-  "Indexing current file keys…",
-  "Pairing items — exact first, then fuzzy…",
-  "Writing the exception report…",
+  "Reading the Ecap issue log…",
+  "Indexing control-testing risk text…",
+  "Fuzzy matching issues ↔ controls…",
+  "Scoring confidence & writing the report…",
 ];
 
 function StepHeading({ n, kicker, title, sub }: { n: string; kicker: string; title: string; sub: string }) {
@@ -55,7 +55,7 @@ export default function App() {
   const [base, setBase] = useState<WorkbookData | null>(null);
   const [curr, setCurr] = useState<WorkbookData | null>(null);
   const [cfg, setCfg] = useState<ReconConfig | null>(null);
-  const [result, setResult] = useState<ReconResult | null>(null);
+  const [result, setResult] = useState<CoverageResult | null>(null);
   const [runStep, setRunStep] = useState(-1); // -1 idle
   const timers = useRef<number[]>([]);
 
@@ -113,7 +113,7 @@ export default function App() {
               Ecap <span className="text-sky-400">Recon</span>
             </p>
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
-              exception baseline checker
+              control-testing coverage checker
             </p>
           </div>
           <div className="ml-auto flex items-center gap-4">
@@ -147,29 +147,33 @@ export default function App() {
 
           <div className="max-w-3xl">
             <p className="font-mono text-[11px] uppercase tracking-[0.25em] text-amber-400">
-              monthly close · exception hygiene
+              risk identification · control testing
             </p>
             <h1 className="mt-3 font-display text-4xl font-bold leading-[1.05] tracking-tight text-ink-100 sm:text-6xl">
-              Catch the items that
+              Which open Ecap risks are
               <br />
-              <span className="text-coral-400">fell out of the file.</span>
+              <span className="text-coral-400">flying uncovered?</span>
             </h1>
             <p className="mt-5 max-w-2xl text-base leading-relaxed text-ink-300 sm:text-lg">
-              Load your <strong className="font-semibold text-sky-400">Ecap exceptions baseline</strong>, load the
-              current-period workbook, set the rule — <em className="text-amber-400">e.g. “open items before April
-              2026”</em> — and instantly see every baseline item that is{" "}
-              <strong className="font-semibold text-coral-400">missing</strong>,{" "}
-              <strong className="font-semibold text-amber-400">silently closed</strong> or{" "}
-              <strong className="font-semibold text-sky-400">revalued</strong> over there.
+              Load the <strong className="font-semibold text-sky-400">Ecap exceptions baseline</strong> and the{" "}
+              <strong className="font-semibold text-mint-400">control-testing framework</strong>, set the rule —{" "}
+              <em className="text-amber-400">e.g. “open items before April 2026”</em> — and every open exception is
+              fuzzy-matched against the control risks, even when the{" "}
+              <strong className="font-semibold text-ink-100">columns and wording differ</strong>. Each match gets a{" "}
+              <strong className="font-semibold text-mint-400">High</strong> /{" "}
+              <strong className="font-semibold text-sky-400">Medium</strong> /{" "}
+              <strong className="font-semibold text-amber-400">Low</strong> confidence so borderline cases are easy
+              to audit — and anything with no control at all is flagged as a{" "}
+              <strong className="font-semibold text-coral-400">gap</strong>.
             </p>
           </div>
 
           {/* pipeline diagram */}
           <div className="mt-10 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
             {[
-              { label: "Baseline", sub: base ? base.name : "Ecap exceptions", color: "text-sky-400", border: base ? "border-sky-400/50" : "border-ink-700", dot: base ? "bg-sky-400" : "bg-ink-600" },
-              { label: "Rule", sub: cfg?.dateFilterOn ? `open < ${cfg.cutoff || "cutoff"}` : "status match only", color: "text-amber-400", border: cfg ? "border-amber-400/50" : "border-ink-700", dot: cfg ? "bg-amber-400" : "bg-ink-600" },
-              { label: "Current file", sub: curr ? curr.name : "this period's items", color: "text-mint-400", border: curr ? "border-mint-400/50" : "border-ink-700", dot: curr ? "bg-mint-400" : "bg-ink-600" },
+              { label: "Ecap baseline", sub: base ? base.name : "issue log", color: "text-sky-400", border: base ? "border-sky-400/50" : "border-ink-700", dot: base ? "bg-sky-400" : "bg-ink-600" },
+              { label: "Rule", sub: cfg?.dateFilterOn ? `open < ${cfg.cutoff || "cutoff"}` : "open items only", color: "text-amber-400", border: cfg ? "border-amber-400/50" : "border-ink-700", dot: cfg ? "bg-amber-400" : "bg-ink-600" },
+              { label: "Control testing", sub: curr ? curr.name : "risk & control framework", color: "text-mint-400", border: curr ? "border-mint-400/50" : "border-ink-700", dot: curr ? "bg-mint-400" : "bg-ink-600" },
             ].map((node, i) => (
               <div key={node.label} className="flex flex-1 items-center gap-3">
                 <div className={`flex-1 rounded-md border ${node.border} bg-ink-900/70 px-4 py-3 transition-all duration-500`}>
@@ -205,7 +209,7 @@ export default function App() {
               <div
                 className={`flex-1 rounded-md border px-4 py-3 transition-all duration-500 sm:flex-none ${
                   result
-                    ? result.summary.exceptions + result.summary.statusChanged + result.summary.valueDiff > 0
+                    ? result.summary.gaps > 0
                       ? "border-coral-400/60 bg-coral-400/10"
                       : "border-mint-400/60 bg-mint-400/10"
                     : "border-ink-700 bg-ink-900/70"
@@ -215,14 +219,16 @@ export default function App() {
                 <p
                   className={`mt-0.5 font-display text-sm font-semibold ${
                     result
-                      ? result.summary.exceptions + result.summary.statusChanged + result.summary.valueDiff > 0
+                      ? result.summary.gaps > 0
                         ? "text-coral-400"
                         : "text-mint-400"
                       : "text-ink-500"
                   }`}
                 >
                   {result
-                    ? `${result.summary.exceptions + result.summary.statusChanged + result.summary.valueDiff} flagged`
+                    ? result.summary.gaps > 0
+                      ? `${result.summary.gaps} uncovered`
+                      : `${result.summary.covered} covered`
                     : "awaiting run"}
                 </p>
               </div>
@@ -234,15 +240,15 @@ export default function App() {
         <section className="reveal border-t border-ink-800 py-14">
           <StepHeading
             n="01"
-            kicker="load workbooks"
-            title="Two files in, one ledger of truth out"
-            sub="The baseline is the Ecap exceptions list you trust. The current file is what the other team / system says today. Both are parsed locally — nothing is uploaded."
+            kicker="load the two datasets"
+            title="The issue log meets the control framework"
+            sub="The baseline is your Ecap exceptions list; the second file is the control-testing framework with its own risk descriptions. Column names and structure may differ completely — that's expected. Both are parsed locally, nothing is uploaded."
           />
           <div className="grid gap-5 lg:grid-cols-2">
             <FileDrop
               id="base"
-              title="Baseline workbook"
-              role="Ecap exceptions · the reference"
+              title="Ecap baseline workbook"
+              role="issue log · the risks you carry"
               accent="sky"
               data={base}
               onData={(d) => {
@@ -263,8 +269,8 @@ export default function App() {
             />
             <FileDrop
               id="curr"
-              title="Current-period file"
-              role="open items · the one to check"
+              title="Control-testing workbook"
+              role="risk & control framework · the coverage map"
               accent="mint"
               data={curr}
               onData={(d) => {
@@ -290,9 +296,9 @@ export default function App() {
         <section className="reveal border-t border-ink-800 py-14">
           <StepHeading
             n="02"
-            kicker="define the rule"
-            title="Tell it what counts as an exception"
-            sub="The two files rarely name columns alike — each side is auto-detected and mapped independently. Fuzzy pairing is on by default, so “EPI-Cards” still matches “EPI2333 EPI-Cards” over there."
+            kicker="map fields & set the rule"
+            title="Different columns, same risks — map and tune"
+            sub="Headers are auto-detected per file with fuzzy matching (even typos like “NextAssessmentDat” find their slot), then each role maps baseline → control-testing independently. Confidence bands decide what counts as High, Medium or Low — borderline matches stay visible for audit."
           />
           {cfg ? (
             <ConfigPanel cfg={cfg} onChange={setCfg} base={base} curr={curr} />
@@ -307,9 +313,9 @@ export default function App() {
         <section className="reveal border-t border-ink-800 py-14">
           <StepHeading
             n="03"
-            kicker="run & review"
-            title="Fire the reconciliation"
-            sub="Every baseline row is paired by key — exact, then fuzzy — checked against the scope rule, and bucketed: missing, status changed, value moved, matched — or out of scope."
+            kicker="run the coverage check"
+            title="Fire the matcher"
+            sub="Every in-scope exception is scored against every control risk across both risk-text fields, boosted by business-line alignment, then bucketed: covered with a confidence level — or a gap. Weakest matches sort to the top so you audit the borderline cases first."
           />
 
           <div className="flex flex-wrap items-center gap-4">
@@ -410,7 +416,7 @@ export default function App() {
             n="04"
             kicker="automate it"
             title="The same check, as a Python script"
-            sub="Drop ecap_recon.py next to your files and run it by hand, on a schedule, or inside CI. It exits non-zero when exceptions exist, so alerting is trivial."
+            sub="Drop ecap_recon.py next to your files and run it by hand, on a schedule, or inside CI. Same fuzzy matching, same High / Medium / Low confidence levels — and it exits non-zero when uncovered risks exist, so alerting is trivial."
           />
           <PythonSection />
         </section>

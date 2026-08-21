@@ -34,14 +34,14 @@ export default function PythonSection() {
     {
       n: "02",
       title: "Run the check",
-      body: "Point it at the baseline and the current-period file. If the files name columns differently, map each side (--base-* / --curr-*). Fuzzy pairing is on by default, so “EPI-Cards” still matches “EPI2333 EPI-Cards”; cutoff, statuses and tolerance are all flags.",
-      cmd: 'python ecap_recon.py "Ecap_Exceptions_Baseline.xlsx" "Open_Items_Current.xlsx" --base-key "Ecap Ref" --curr-key "Ref No" --cutoff 2026-04-01',
+      body: "Point it at the Ecap issue log and the control-testing framework. Map each file's columns with --base-* / --curr-* flags; risk text is fuzzy-matched with synonym normalisation and every match is scored High / Medium / Low.",
+      cmd: 'python ecap_recon.py "ECAP_Issue_Log.xlsx" "Control_Testing.xlsx" --base-text IssueDesc --curr-text RiskDescription --cutoff 2026-04-01',
     },
     {
       n: "03",
       title: "Read the report",
-      body: "An .xlsx with Summary, All results and Exceptions sheets drops next to the script. Exit code 2 when exceptions exist — handy for cron / CI alerts.",
-      cmd: "ecap_exceptions_report.xlsx",
+      body: "An .xlsx with Summary, Coverage and Gaps sheets drops next to the script. Exit code 2 when uncovered risks exist — handy for cron / CI alerts.",
+      cmd: "ecap_control_coverage.xlsx",
     },
   ];
 

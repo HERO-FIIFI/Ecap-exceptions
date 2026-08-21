@@ -1,325 +1,286 @@
 export const PYTHON_SCRIPT = String.raw`#!/usr/bin/env python3
 """
-ecap_recon.py - Ecap exceptions baseline checker
-=================================================
-Reconciles a BASELINE workbook of Ecap exceptions against a CURRENT file
-and flags every in-scope baseline item that is missing or has changed.
+ecap_recon.py - ECAP baseline vs control-testing coverage checker
+=================================================================
+Finds OPEN exceptions in the ECAP issue log (baseline) and checks whether the
+corresponding risk is also present in the control-testing framework. The two
+files normally share neither column names nor keys, so risk descriptions are
+matched fuzzily and every match gets a confidence level for auditing:
 
-Rule (default): flag items whose status is OPEN and whose open date is
-BEFORE the cutoff (e.g. open items before April 2026) that either
-  - cannot be found at all in the current file        -> EXCEPTION
-  - exist but with a different status (e.g. Closed)   -> STATUS CHANGED
-  - exist, same status, but the amount moved          -> VALUE DIFF
+    HIGH     score >= --th-high   (default 0.82)
+    MEDIUM   score >= --th-med    (default 0.65)
+    LOW      score >= --th-low    (default 0.50)  -> borderline, audit it
+    (below floor -> GAP: open risk with no control-testing coverage)
 
-The two files may use DIFFERENT column names (map each side with
---base-* / --curr-*) and values may differ slightly: with --mode fuzzy
-(default) keys, departments and descriptions are scored together, so
-"EPI-Cards" still pairs with "EPI2333 EPI-Cards" and the wording delta
-is reported instead of swallowing the item.
+Scoring blends token overlap (Dice / containment) with difflib sequence
+similarity, normalises domain synonyms ("incorrect"=="wrong",
+"tellers"=="staff") and adds a small bonus when business lines align
+(ImpBus vs EntityDescription). Best score wins across --curr-text and
+--curr-text2.
 
 Usage
 -----
     pip install pandas openpyxl
 
-    python ecap_recon.py baseline.xlsx current.xlsx
+    python ecap_recon.py ECAP_Issue_Log.xlsx Control_Testing.xlsx
 
-    python ecap_recon.py baseline.xlsx current.xlsx \
-        --base-key "Ecap Ref"  --curr-key "Ref No" \
-        --base-date "Raised"   --curr-date "Open Date" \
-        --base-status "Status" --curr-status "State" \
-        --base-amount "Exposure (EUR)" --curr-amount "Amount" \
-        --base-dept "Cost Centre"      --curr-dept "Dept" \
-        --base-desc "Narrative"        --curr-desc "Description" \
-        --cutoff 2026-04-01 --mode fuzzy --threshold 0.85 \
-        --open-statuses "Open,Pending,In Progress" \
-        --tolerance 0.01 --out ecap_exceptions_report.xlsx
+    python ecap_recon.py ECAP_Issue_Log.xlsx Control_Testing.xlsx \
+        --base-ref IssueNo --base-text IssueDesc --base-status IssueStatus \
+        --base-date InputDate --base-bus ImpBus --base-riskcat RiskCat \
+        --curr-ref ControlReference --curr-text RiskDescription \
+        --curr-text2 RiskDescriptionLong --curr-entity EntityDescription \
+        --curr-attested "IsAttested" --curr-perf "Performance Detail" \
+        --open-statuses "O,Open,In Progress" --cutoff 2026-04-01 \
+        --th-low 0.50 --th-med 0.65 --th-high 0.82 \
+        --out ecap_control_coverage.xlsx
 
-Everything is written to an .xlsx report with three sheets:
-Summary / All results / Exceptions. Nothing leaves your machine.
+Report sheets: Summary / Coverage / Gaps. Exit code 2 when gaps exist,
+so cron / Task Scheduler / CI can alert on uncovered risks.
 """
 
 import argparse
-import difflib
 import re
 import sys
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import pandas as pd
 
-CATEGORY_ORDER = ["EXCEPTION", "STATUS CHANGED", "VALUE DIFF", "MATCHED", "OUT OF SCOPE"]
+STOP = set(
+    "a an the and or of to in on for with by that this these those which are was were is be been "
+    "being have has had will would can could should shall may might must their there they them it "
+    "its as at from into before after over under due also such per via when where what who how if "
+    "then than so do does did done during each both few more most other some through between "
+    "against about above below again once here because until while your you my his her our him she "
+    "he upon within without not no all any only own same very just now up down out off further "
+    "having doing".split()
+)
+
+SYNONYMS = {}
+for members, canon in [
+    (["wrong", "incorrect", "incorrectly", "erroneous", "error", "errors"], "wrong"),
+    (["rate", "rates"], "rate"),
+    (["loss", "losses", "leakage"], "loss"),
+    (["account", "accounts"], "account"),
+    (["balance", "balances"], "balance"),
+    (["report", "reports", "reporting"], "report"),
+    (["access", "restrict", "restricted", "restriction", "restrictions", "unrestricted"], "access"),
+    (["confidential", "confidentiality"], "confidential"),
+    (["revenue", "income"], "revenue"),
+    (["settlement", "settlements", "settling"], "settlement"),
+    (["upload", "uploads", "uploaded", "uploading"], "upload"),
+    (["customer", "customers", "client", "clients"], "customer"),
+    (["transaction", "transactions"], "transaction"),
+    (["control", "controls"], "control"),
+    (["fraud", "fraudulent"], "fraud"),
+    (["fail", "failed", "failure", "failures"], "fail"),
+    (["reverse", "reversed", "reversal", "reversals", "unreversed"], "reverse"),
+    (["withdraw", "withdrawal", "withdrawals", "withdrawn"], "withdraw"),
+    (["staff", "teller", "tellers", "user", "users", "personnel"], "staff"),
+    (["entry", "entries"], "entry"),
+    (["review", "reviews", "reviewed"], "review"),
+    (["check", "checks", "checked", "checker"], "check"),
+    (["detect", "detected", "detection"], "detect"),
+    (["reconcile", "reconciled", "reconciliation", "unreconciled"], "reconcile"),
+    (["approve", "approved", "approval", "unapproved"], "approve"),
+    (["document", "documents", "documentation"], "document"),
+    (["payment", "payments"], "payment"),
+    (["difference", "differences", "discrepancy", "discrepancies", "mismatch"], "difference"),
+]:
+    for m in members:
+        SYNONYMS[m] = canon
+
+
+def tokenize(value, synonyms: bool = True) -> list:
+    text = re.sub(r"[^a-z0-9'\s-]", " ", str(value if pd.notna(value) else "").lower())
+    text = re.sub(r"\b\d+\b", " ", text).replace("-", " ").replace("/", " ")
+    words = [w for w in text.split() if len(w) > 1 and w not in STOP]
+    return [SYNONYMS.get(w, w) if synonyms else w for w in words]
+
+
+def text_score(tokens_a, tokens_b, raw_a, raw_b):
+    """Best-signal fuzzy similarity between two free-text fields."""
+    a, b = set(tokens_a), set(tokens_b)
+    shared = sorted(a & b, key=len, reverse=True)
+    if not a or not b or not shared:
+        return 0.0, []
+    inter = len(shared)
+    dice = 2 * inter / (len(a) + len(b))
+    contain = inter / min(len(a), len(b))
+    clean = lambda s: re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", str(s).lower())).strip()
+    seq = SequenceMatcher(None, clean(raw_a)[:220], clean(raw_b)[:220]).ratio()
+    return min(0.98, max(dice, contain * 0.95, seq * 0.85)), shared[:8]
 
 
 def norm(value) -> str:
-    """Normalise statuses for comparison."""
     return str(value).strip().lower() if pd.notna(value) else ""
-
-
-def norm_key(value) -> str:
-    """'EPI-2333 Cards' -> 'epi2333cards' — punctuation/case blind."""
-    return re.sub(r"[^a-z0-9]+", "", str(value).lower()) if pd.notna(value) else ""
-
-
-def key_tokens(value) -> set:
-    return set(re.findall(r"[a-z0-9]+", str(value).lower())) if pd.notna(value) else set()
-
-
-def similarity(a, b) -> float:
-    """1 = equal once normalised, 0.95 = token containment, else ratio."""
-    na, nb = norm_key(a), norm_key(b)
-    if not na or not nb:
-        return 0.0
-    if na == nb:
-        return 1.0
-    ta, tb = key_tokens(a), key_tokens(b)
-    if ta and tb and (ta <= tb or tb <= ta):
-        return 0.95
-    return difflib.SequenceMatcher(None, na[:80], nb[:80]).ratio()
 
 
 def load_sheet(path: str, sheet=None) -> pd.DataFrame:
     try:
         return pd.read_excel(path, sheet_name=sheet if sheet else 0)
-    except Exception as exc:  # unreadable workbook -> clear error, no stack noise
+    except Exception as exc:
         sys.exit(f"[x] Could not read '{path}': {exc}")
 
 
-def require_cols(df: pd.DataFrame, cols, label: str) -> None:
-    for col in cols:
+def check_columns(df, required, label):
+    for col, role in required:
         if col and col not in df.columns:
-            sys.exit(f"[x] Column '{col}' not found in {label}. "
+            sys.exit(f"[x] Column '{col}' ({role}) not found in {label}. "
                      f"Available: {', '.join(map(str, df.columns))}")
 
 
 def reconcile(base: pd.DataFrame, curr: pd.DataFrame, args) -> pd.DataFrame:
-    require_cols(base, [args.base_key, args.base_date, args.base_status,
-                        args.base_amount, args.base_desc, args.base_dept], "baseline")
-    require_cols(curr, [args.curr_key, args.curr_date, args.curr_status,
-                        args.curr_amount, args.curr_desc, args.curr_dept], "current file")
+    check_columns(base, [(args.base_ref, "issue ref"), (args.base_text, "issue text"),
+                         (args.base_status, "status"), (args.base_date, "open date")], "baseline")
+    check_columns(curr, [(args.curr_ref, "control ref"), (args.curr_text, "risk text")],
+                  "control-testing file")
 
     open_vals = {norm(v) for v in args.open_statuses.split(",") if v.strip()}
-    cutoff = pd.to_datetime(args.cutoff)
+    cutoff = pd.to_datetime(args.cutoff, dayfirst=True)
+    match_fields = [f for f in (args.curr_text, args.curr_text2) if f and f in curr.columns]
 
-    base = base.copy()
-    base["_date"] = pd.to_datetime(base[args.base_date], errors="coerce")
-    base["_status"] = base[args.base_status].map(norm)
-
-    # --- the scope rule: open AND before the cutoff -----------------------
-    in_scope = base["_status"].isin(open_vals) & (
-        base["_date"] < cutoff if args.date_filter else True
-    )
-
-    # --- index the current file (its columns may be named differently) ----
-    cands = []
-    for idx, row in curr.iterrows():
-        cands.append({
-            "idx": idx,
-            "row": row,
-            "nk": norm_key(row[args.curr_key]),
-            "tokens": key_tokens(row[args.curr_key]),
-            "dept": str(row[args.curr_dept]) if args.curr_dept and pd.notna(row[args.curr_dept]) else "",
-            "desc": str(row[args.curr_desc]) if args.curr_desc and pd.notna(row[args.curr_desc]) else "",
+    # pre-tokenise the control-testing side once
+    controls = []
+    for _, c in curr.iterrows():
+        controls.append({
+            "ref": c[args.curr_ref],
+            "desc": c[args.curr_text],
+            "entity": tokenize(c.get(args.curr_entity, "") if args.curr_entity else "", args.synonyms),
+            "attested": c.get(args.curr_attested, "") if args.curr_attested and args.curr_attested in curr.columns else "",
+            "perf": c.get(args.curr_perf, "") if args.curr_perf and args.curr_perf in curr.columns else "",
+            "fields": [(f, tokenize(c[f], args.synonyms), c[f]) for f in match_fields if pd.notna(c[f])],
         })
-    by_nk = {}
-    for c in cands:
-        by_nk.setdefault(c["nk"], c)
-    used = set()
 
-    has_dept = bool(args.base_dept and args.curr_dept)
-    has_desc = bool(args.base_desc and args.curr_desc)
-    w_key = 0.6 if (has_dept and has_desc) else (0.7 if (has_dept or has_desc) else 1.0)
-    w_dept = (0.25 if has_desc else 0.3) if has_dept else 0.0
-    w_desc = 0.15 if has_desc else 0.0
-    threshold = args.threshold if (has_dept or has_desc) else max(args.threshold, 0.9)
-
-    def find_match(key_val, dept_val, desc_val):
-        nk = norm_key(key_val)
-        fast = by_nk.get(nk)
-        if fast is not None and fast["idx"] not in used:
-            return fast, 1.0, "exact"
-        if args.mode != "fuzzy":
-            return None, 0.0, None
-        b_tokens, b_len = key_tokens(key_val), len(nk)
-        best, best_score = None, 0.0
-        for c in cands:
-            if c["idx"] in used or not c["nk"]:
-                continue
-            token_incl = bool(b_tokens and c["tokens"] and
-                              (b_tokens <= c["tokens"] or c["tokens"] <= b_tokens))
-            upper = w_key * (0.95 if token_incl else min(b_len, len(c["nk"])) / max(b_len, len(c["nk"]))) \
-                + w_dept + w_desc
-            if upper < threshold:
-                continue
-            key_sim = 0.95 if token_incl else similarity(key_val, c["row"][args.curr_key])
-            score = w_key * key_sim
-            if w_dept:
-                score += w_dept * similarity(dept_val, c["dept"])
-            if w_desc:
-                score += w_desc * similarity(desc_val, c["desc"])
-            if score > best_score:
-                best, best_score = c, score
-        if best is not None and best_score >= threshold:
-            return best, best_score, "fuzzy"
-        return None, 0.0, None
-
-    def cell(row, col):
-        return row[col] if col and col in row.index and pd.notna(row[col]) else ""
-
-    rows = []
+    rows, matched_controls = [], set()
     for _, row in base.iterrows():
+        status = str(row[args.base_status]) if pd.notna(row[args.base_status]) else ""
+        date = pd.to_datetime(row[args.base_date], errors="coerce", dayfirst=True)
         rec = {
-            "Item Key": row[args.base_key],
-            "Current File Key": "",
-            "Description": cell(row, args.base_desc),
-            "Open Date": row["_date"].date() if pd.notna(row["_date"]) else "",
-            "Baseline Status": row[args.base_status],
-            "Current Status": "",
-            "Match": "",
-            "Field Differences": "",
+            "Issue Ref": row[args.base_ref],
+            "Issue Description": row[args.base_text],
+            "Business Line": row.get(args.base_bus, "") if args.base_bus else "",
+            "Risk Category": row.get(args.base_riskcat, "") if args.base_riskcat else "",
+            "Status": status,
+            "Open Date": date.date() if pd.notna(date) else "",
+            "Verdict": "", "Confidence": "", "Match %": "", "Matched On": "",
+            "Shared Terms": "", "Control Ref": "", "Control Risk Description": "",
+            "Attested": "", "Performance Detail": "",
         }
-        if args.base_amount:
-            rec["Baseline Amount"] = cell(row, args.base_amount)
-            rec["Current Amount"] = ""
-            rec["Variance"] = ""
 
-        if not bool(in_scope.loc[row.name]):
-            rec["Category"] = "OUT OF SCOPE"
-            rec["Current Status"] = "—"
+        is_open = (not open_vals) or norm(status) in open_vals
+        before = (not args.date_filter) or (pd.notna(date) and date < cutoff)
+        if not (is_open and before):
+            rec["Verdict"] = "OUT OF SCOPE" + ("" if is_open else f" — status '{status}'") + \
+                             ("" if before else " — opened after cutoff")
             rows.append(rec)
             continue
 
-        hit, score, kind = find_match(row[args.base_key],
-                                      cell(row, args.base_dept),
-                                      cell(row, args.base_desc))
-        if hit is None:
-            rec["Category"] = "EXCEPTION"
-            rec["Current Status"] = "not found"
-            rows.append(rec)
-            continue
+        issue_toks = tokenize(row[args.base_text], args.synonyms)
+        bus_toks = tokenize(rec["Business Line"], args.synonyms) if args.base_bus else []
 
-        used.add(hit["idx"])
-        c = hit["row"]
-        rec["Current File Key"] = c[args.curr_key]
-        rec["Current Status"] = c[args.curr_status]
-        rec["Match"] = kind if kind == "exact" else f"fuzzy {round(score * 100)}%"
+        best = {"idx": -1, "field": "", "score": 0.0, "shared": []}
+        for idx, c in enumerate(controls):
+            for field, toks, raw in c["fields"]:
+                score, shared = text_score(issue_toks, toks, row[args.base_text], raw)
+                if bus_toks and c["entity"] and score >= 0.3:
+                    inter = len(set(bus_toks) & set(c["entity"]))
+                    if inter:
+                        dice = inter / len(set(bus_toks) | set(c["entity"]))
+                        score = min(0.98, score + 0.10 * dice)
+                if score > best["score"]:
+                    best = {"idx": idx, "field": field, "score": score, "shared": shared}
 
-        # same item, wording not entirely identical -> surface the deltas
-        diffs = []
-        for label, bcol, ccol in (("dept", args.base_dept, args.curr_dept),
-                                  ("desc", args.base_desc, args.curr_desc)):
-            b, cv = str(cell(row, bcol)).strip(), str(cell(c, ccol)).strip()
-            if (b or cv) and norm(b) != norm(cv):
-                diffs.append(f'{label}: "{b}" -> "{cv}"')
-        rec["Field Differences"] = "; ".join(diffs)
-
-        base_amount = pd.to_numeric(cell(row, args.base_amount), errors="coerce") if args.base_amount else None
-        curr_amount = pd.to_numeric(cell(c, args.curr_amount), errors="coerce") if args.curr_amount else None
-        if args.base_amount:
-            rec["Current Amount"] = curr_amount if pd.notna(curr_amount) else ""
-
-        if norm(c[args.curr_status]) != row["_status"]:
-            rec["Category"] = "STATUS CHANGED"
-        elif (pd.notna(base_amount) and pd.notna(curr_amount)
-              and abs(curr_amount - base_amount) > args.tolerance):
-            rec["Category"] = "VALUE DIFF"
-            rec["Variance"] = curr_amount - base_amount
+        if best["idx"] >= 0 and best["score"] >= args.th_low:
+            c = controls[best["idx"]]
+            matched_controls.add(best["idx"])
+            conf = "HIGH" if best["score"] >= args.th_high else \
+                   "MEDIUM" if best["score"] >= args.th_med else "LOW"
+            rec.update({
+                "Verdict": "COVERED", "Confidence": conf,
+                "Match %": round(best["score"] * 100), "Matched On": best["field"],
+                "Shared Terms": ", ".join(best["shared"]),
+                "Control Ref": c["ref"], "Control Risk Description": c["desc"],
+                "Attested": c["attested"], "Performance Detail": c["perf"],
+            })
         else:
-            rec["Category"] = "MATCHED"
+            rec["Verdict"] = "GAP — no control-testing coverage found"
         rows.append(rec)
 
     out = pd.DataFrame(rows)
-    out["_sort"] = out["Category"].map({c: i for i, c in enumerate(CATEGORY_ORDER)})
-    return out.sort_values("_sort").drop(columns="_sort").reset_index(drop=True)
+    order = {"GAP — no control-testing coverage found": 0, "COVERED": 1, "OUT OF SCOPE": 2}
+    out["_o"] = out["Verdict"].map(lambda v: order.get(v, 3))
+    out["_s"] = pd.to_numeric(out["Match %"], errors="coerce").fillna(0)
+    return out.sort_values(["_o", "_s"]).drop(columns=["_o", "_s"]).reset_index(drop=True)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ecap exceptions baseline checker")
-    parser.add_argument("baseline", help="baseline workbook (Ecap exceptions)")
-    parser.add_argument("current", help="current-period workbook to check against")
-
-    # column mapping — the two files may name things differently
-    parser.add_argument("--base-key", default="Item Ref", help="key column in the baseline")
-    parser.add_argument("--curr-key", default=None, help="key column in the current file (default: same as --base-key)")
-    parser.add_argument("--base-date", default="Open Date")
-    parser.add_argument("--curr-date", default=None)
-    parser.add_argument("--base-status", default="Status")
-    parser.add_argument("--curr-status", default=None)
-    parser.add_argument("--base-amount", default="", help="optional amount column")
-    parser.add_argument("--curr-amount", default=None)
-    parser.add_argument("--base-desc", default="", help="optional description column")
-    parser.add_argument("--curr-desc", default=None)
-    parser.add_argument("--base-dept", default="", help="optional department / cost-centre column")
-    parser.add_argument("--curr-dept", default=None)
-
-    parser.add_argument("--cutoff", default="2026-04-01", help="items opened BEFORE this date")
-    parser.add_argument("--open-statuses", default="Open,Pending,In Progress")
-    parser.add_argument("--tolerance", type=float, default=0.01, help="amount tolerance")
-    parser.add_argument("--mode", choices=["strict", "fuzzy"], default="fuzzy",
-                        help="pairing mode (default: fuzzy)")
-    parser.add_argument("--threshold", type=float, default=0.85,
-                        help="fuzzy acceptance, 0..1 (default 0.85)")
-    parser.add_argument("--no-date-filter", dest="date_filter", action="store_false",
-                        help="ignore the cutoff date entirely")
-    parser.add_argument("--out", default="ecap_exceptions_report.xlsx")
-    parser.add_argument("--sheet", default=None, help="sheet name (default: first sheet)")
-    args = parser.parse_args()
-
-    # current-file columns fall back to the baseline names
-    for b, c in (("base_key", "curr_key"), ("base_date", "curr_date"),
-                 ("base_status", "curr_status"), ("base_amount", "curr_amount"),
-                 ("base_desc", "curr_desc"), ("base_dept", "curr_dept")):
-        if getattr(args, c) is None:
-            setattr(args, c, getattr(args, b))
+    p = argparse.ArgumentParser(description="ECAP baseline vs control-testing coverage checker")
+    p.add_argument("baseline", help="ECAP issue log workbook (baseline)")
+    p.add_argument("current", help="control-testing framework workbook")
+    p.add_argument("--base-ref", default="IssueNo")
+    p.add_argument("--base-text", default="IssueDesc", help="issue description to fuzzy-match")
+    p.add_argument("--base-status", default="IssueStatus")
+    p.add_argument("--base-date", default="InputDate")
+    p.add_argument("--base-bus", default="ImpBus", help="business line (match bonus)")
+    p.add_argument("--base-riskcat", default="RiskCat")
+    p.add_argument("--curr-ref", default="ControlReference")
+    p.add_argument("--curr-text", default="RiskDescription", help="primary risk text")
+    p.add_argument("--curr-text2", default="RiskDescriptionLong", help="secondary risk text")
+    p.add_argument("--curr-entity", default="EntityDescription")
+    p.add_argument("--curr-attested", default="IsAttested")
+    p.add_argument("--curr-perf", default="Performance Detail")
+    p.add_argument("--open-statuses", default="O,Open,In Progress,Pending,Active,Outstanding")
+    p.add_argument("--cutoff", default="2026-04-01", help="issues opened BEFORE this date")
+    p.add_argument("--no-date-filter", dest="date_filter", action="store_false")
+    p.add_argument("--th-low", type=float, default=0.50, help="match floor; below = GAP")
+    p.add_argument("--th-med", type=float, default=0.65, help="medium confidence threshold")
+    p.add_argument("--th-high", type=float, default=0.82, help="high confidence threshold")
+    p.add_argument("--no-synonyms", dest="synonyms", action="store_false",
+                   help="disable synonym normalisation (verbatim matching)")
+    p.add_argument("--out", default="ecap_control_coverage.xlsx")
+    p.add_argument("--sheet", default=None, help="sheet name (default: first sheet)")
+    args = p.parse_args()
 
     base = load_sheet(args.baseline, args.sheet)
     curr = load_sheet(args.current, args.sheet)
     print(f"[i] baseline : {args.baseline} ({len(base)} rows)")
-    print(f"[i] current  : {args.current} ({len(curr)} rows)")
-    print(f"[i] pairing  : {args.mode}" + (f" (accept >= {args.threshold:.0%})" if args.mode == "fuzzy" else ""))
+    print(f"[i] controls : {args.current} ({len(curr)} rows)")
 
     report = reconcile(base, curr, args)
-    counts = report["Category"].value_counts()
-    fuzzy_count = int(report["Match"].str.startswith("fuzzy").sum())
-
-    base_nks = set(base[args.base_key].map(norm_key))
-    paired_nks = set(
-        report.loc[report["Current File Key"].astype(str) != "", "Current File Key"].map(norm_key)
-    )
-    new_in_current = sum(
-        1 for k in curr[args.curr_key].map(norm_key)
-        if k not in base_nks and k not in paired_nks
-    )
+    covered = report[report["Verdict"] == "COVERED"]
+    gaps = int((report["Verdict"].str.startswith("GAP")).sum())
+    conf = covered["Confidence"].value_counts()
 
     summary = pd.DataFrame(
         [
             ("Baseline rows", len(base)),
-            ("Current rows", len(curr)),
+            ("Control-testing rows", len(curr)),
             ("Rule", f"open before {args.cutoff}" if args.date_filter else "all open"),
-            ("Pairing mode", args.mode + (f" >= {args.threshold:.0%}" if args.mode == "fuzzy" else "")),
-            ("Exceptions (missing in current)", int(counts.get("EXCEPTION", 0))),
-            ("Status changed", int(counts.get("STATUS CHANGED", 0))),
-            ("Value differences", int(counts.get("VALUE DIFF", 0))),
-            ("Matched", int(counts.get("MATCHED", 0))),
-            ("...of which fuzzy-matched", fuzzy_count),
-            ("Out of scope", int(counts.get("OUT OF SCOPE", 0))),
-            ("New in current file", new_in_current),
+            ("Confidence bands", f"HIGH >= {args.th_high} / MEDIUM >= {args.th_med} / floor {args.th_low}"),
+            ("Open exceptions covered", len(covered)),
+            ("  — high confidence", int(conf.get("HIGH", 0))),
+            ("  — medium confidence", int(conf.get("MEDIUM", 0))),
+            ("  — low confidence (audit)", int(conf.get("LOW", 0))),
+            ("GAPS — no coverage found", gaps),
         ],
         columns=["Metric", "Value"],
     )
 
     with pd.ExcelWriter(args.out, engine="openpyxl") as writer:
         summary.to_excel(writer, sheet_name="Summary", index=False)
-        report.to_excel(writer, sheet_name="All results", index=False)
-        report[report["Category"] == "EXCEPTION"].to_excel(
-            writer, sheet_name="Exceptions", index=False
+        report.to_excel(writer, sheet_name="Coverage", index=False)
+        report[report["Verdict"].str.startswith("GAP")].to_excel(
+            writer, sheet_name="Gaps", index=False
         )
 
-    print("\n=== Ecap Recon summary ===")
+    print("\n=== Ecap control-coverage summary ===")
     for metric, value in summary.values:
-        print(f"  {metric:<34} {value}")
+        print(f"  {metric:<36} {value}")
     print(f"\n[ok] report written to {Path(args.out).resolve()}")
 
-    if int(counts.get("EXCEPTION", 0)) > 0:
-        sys.exit(2)  # non-zero exit so schedulers / CI can react to exceptions
+    if gaps > 0:
+        sys.exit(2)  # non-zero exit so schedulers / CI can alert on uncovered risks
 
 
 if __name__ == "__main__":

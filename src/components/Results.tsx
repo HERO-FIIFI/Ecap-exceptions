@@ -1,36 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Category, ReconConfig, ReconResult } from "../lib/engine";
-import { exportResults, fmtDate, fmtNum, ruleSentence } from "../lib/engine";
+import type { Confidence, CoverageResult, ReconConfig } from "../lib/engine";
+import { exportResults, fmtDate, fmtPct, ruleSentence } from "../lib/engine";
 
-const CATEGORY_META: Record<Exclude<Category, "out_of_scope">, { label: string; short: string; dot: string; badge: string; bar: string }> = {
-  exception: {
-    label: "Missing in current file",
-    short: "Exception",
-    dot: "bg-coral-400",
-    badge: "border-coral-400/50 bg-coral-400/10 text-coral-400",
-    bar: "bg-coral-400",
-  },
-  status_changed: {
-    label: "Status changed",
-    short: "Status Δ",
-    dot: "bg-amber-400",
-    badge: "border-amber-400/50 bg-amber-400/10 text-amber-400",
-    bar: "bg-amber-400",
-  },
-  value_diff: {
-    label: "Amount variance",
-    short: "Value Δ",
-    dot: "bg-sky-400",
-    badge: "border-sky-400/50 bg-sky-400/10 text-sky-400",
-    bar: "bg-sky-400",
-  },
-  matched: {
-    label: "Matched",
-    short: "Matched",
-    dot: "bg-mint-400",
-    badge: "border-mint-400/50 bg-mint-400/10 text-mint-400",
-    bar: "bg-mint-400",
-  },
+const CONF_META: Record<Confidence, { label: string; dot: string; badge: string; text: string }> = {
+  high: { label: "High", dot: "bg-mint-400", badge: "border-mint-400/50 bg-mint-400/10 text-mint-400", text: "text-mint-400" },
+  medium: { label: "Medium", dot: "bg-sky-400", badge: "border-sky-400/50 bg-sky-400/10 text-sky-400", text: "text-sky-400" },
+  low: { label: "Low · audit", dot: "bg-amber-400", badge: "border-amber-400/50 bg-amber-400/10 text-amber-400", text: "text-amber-400" },
 };
 
 function useCountUp(target: number, duration = 900) {
@@ -40,8 +15,7 @@ function useCountUp(target: number, duration = 900) {
     const start = performance.now();
     const tick = (now: number) => {
       const p = Math.min(1, (now - start) / duration);
-      const eased = 1 - Math.pow(1 - p, 3);
-      setValue(Math.round(target * eased));
+      setValue(Math.round(target * (1 - Math.pow(1 - p, 3))));
       if (p < 1) raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -55,53 +29,56 @@ function Stat({
   value,
   accent,
   big,
-  foot,
+  sub,
 }: {
   label: string;
   value: number;
   accent?: string;
   big?: boolean;
-  foot?: string;
+  sub?: string;
 }) {
   const n = useCountUp(value);
   return (
-    <div className={`rounded-sm border border-ink-700 bg-ink-850/80 px-4 py-3 transition-transform duration-200 hover:-translate-y-0.5 ${big ? "sm:col-span-2 sm:row-span-2 flex flex-col justify-center" : ""}`}>
+    <div className={`rounded-sm border border-ink-700 bg-ink-850/80 px-4 py-3 transition-transform duration-200 hover:-translate-y-0.5 ${big ? "sm:col-span-2 flex flex-col justify-center" : ""}`}>
       <p className="font-mono text-[10px] uppercase tracking-widest text-ink-400">{label}</p>
-      <p className={`font-display font-bold tabular-nums ${big ? "text-6xl" : "text-3xl"} ${accent ?? "text-ink-100"}`}>
-        {n}
-      </p>
-      {foot && <p className="mt-0.5 font-mono text-[10px] text-amber-400/90">{foot}</p>}
+      <p className={`font-display font-bold tabular-nums ${big ? "text-5xl" : "text-3xl"} ${accent ?? "text-ink-100"}`}>{n}</p>
+      {sub && <p className="mt-0.5 font-mono text-[10px] text-ink-500">{sub}</p>}
     </div>
   );
 }
 
-type Filter = "all" | "fuzzy" | Category;
+type Filter = "all" | "covered" | Confidence | "gap" | "out_of_scope";
 
-export default function Results({ result, cfg }: { result: ReconResult; cfg: ReconConfig }) {
+export default function Results({ result, cfg }: { result: CoverageResult; cfg: ReconConfig }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const tableRef = useRef<HTMLDivElement>(null);
 
   const s = result.summary;
-  const flagged = s.exceptions + s.statusChanged + s.valueDiff;
 
-  const filters: { key: Filter; label: string; count: number; dot?: string; meta?: (typeof CATEGORY_META)[keyof typeof CATEGORY_META] }[] = [
-    { key: "all", label: "All baseline rows", count: s.baselineRows },
-    { key: "exception", label: "Exceptions", count: s.exceptions, meta: CATEGORY_META.exception },
-    { key: "status_changed", label: "Status changed", count: s.statusChanged, meta: CATEGORY_META.status_changed },
-    { key: "value_diff", label: "Value Δ", count: s.valueDiff, meta: CATEGORY_META.value_diff },
-    { key: "matched", label: "Matched", count: s.matched, meta: CATEGORY_META.matched },
-    { key: "fuzzy", label: "Fuzzy pairs", count: s.fuzzyMatches, dot: "bg-amber-400" },
+  const filters: { key: Filter; label: string; count: number; dot?: string }[] = [
+    { key: "all", label: "All in scope", count: s.openInScope },
+    { key: "covered", label: "Covered", count: s.covered, dot: "bg-mint-400" },
+    { key: "high", label: "High", count: s.high, dot: "bg-mint-400" },
+    { key: "medium", label: "Medium", count: s.medium, dot: "bg-sky-400" },
+    { key: "low", label: "Low", count: s.low, dot: "bg-amber-400" },
+    { key: "gap", label: "Gaps", count: s.gaps, dot: "bg-coral-400" },
     { key: "out_of_scope", label: "Out of scope", count: s.outOfScope },
   ];
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return result.rows.filter((r) => {
-      if (filter === "fuzzy") {
-        if (r.matchKind !== "fuzzy") return false;
+      if (filter === "high" || filter === "medium" || filter === "low") {
+        if (r.category !== "covered" || r.confidence !== filter) return false;
       } else if (filter !== "all" && r.category !== filter) return false;
-      if (q && !`${r.key} ${r.currKey ?? ""} ${r.description} ${r.baseStatus} ${r.currStatus} ${r.fieldDiffs.map((d) => `${d.base} ${d.curr}`).join(" ")}`.toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        !`${r.issueRef} ${r.issueDesc} ${r.business} ${r.controlRef} ${r.controlDesc} ${r.shared.join(" ")}`
+          .toLowerCase()
+          .includes(q)
+      )
+        return false;
       return true;
     });
   }, [result.rows, filter, query]);
@@ -115,11 +92,11 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
       {/* verdict banner */}
       <div
         className={`flex flex-wrap items-center gap-x-6 gap-y-3 rounded-md border px-5 py-4 ${
-          flagged > 0 ? "border-coral-400/40 bg-coral-400/5" : "border-mint-400/40 bg-mint-400/5"
+          s.gaps > 0 ? "border-coral-400/40 bg-coral-400/5" : "border-mint-400/40 bg-mint-400/5"
         }`}
       >
-        <svg viewBox="0 0 24 24" className={`h-8 w-8 ${flagged > 0 ? "text-coral-400" : "text-mint-400"}`} fill="none" stroke="currentColor" strokeWidth="1.6">
-          {flagged > 0 ? (
+        <svg viewBox="0 0 24 24" className={`h-8 w-8 ${s.gaps > 0 ? "text-coral-400" : "text-mint-400"}`} fill="none" stroke="currentColor" strokeWidth="1.6">
+          {s.gaps > 0 ? (
             <>
               <path d="M12 3 2.5 20h19L12 3Z" strokeLinejoin="round" />
               <path d="M12 9.5v4.5" strokeLinecap="round" />
@@ -133,14 +110,15 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
           )}
         </svg>
         <div className="min-w-0 flex-1">
-          <p className={`font-display text-xl font-bold ${flagged > 0 ? "text-coral-400" : "text-mint-400"}`}>
-            {flagged > 0
-              ? `${flagged} item${flagged === 1 ? "" : "s"} need attention`
-              : "Clean reconciliation — every in-scope item is accounted for"}
+          <p className={`font-display text-xl font-bold ${s.gaps > 0 ? "text-coral-400" : "text-mint-400"}`}>
+            {s.gaps > 0
+              ? `${s.gaps} open exception${s.gaps === 1 ? "" : "s"} with no control-testing coverage`
+              : "Every open exception maps to a tested control"}
           </p>
           <p className="font-mono text-[11px] text-ink-300">
-            Rule: {ruleSentence(cfg)} · pairing: {cfg.matchMode === "fuzzy" ? `fuzzy ≥ ${Math.round((parseFloat(cfg.threshold) || 0.85) * 100)}%` : "strict"}
-            {s.fuzzyMatches > 0 ? ` · ${s.fuzzyMatches} fuzzy-matched` : ""} · {s.newInCurrent} item{s.newInCurrent === 1 ? "" : "s"} only in the current file · run {result.ranAt}
+            {ruleSentence(cfg)} · {s.covered} of {s.openInScope} in-scope exceptions covered · confidence{" "}
+            <span className="text-mint-400">{s.high} high</span> / <span className="text-sky-400">{s.medium} medium</span> /{" "}
+            <span className="text-amber-400">{s.low} low</span> · run {result.ranAt}
           </p>
         </div>
         <button
@@ -157,23 +135,16 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
 
       {/* stat grid */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Exceptions — missing" value={s.exceptions} accent="text-coral-400" big />
-        <Stat label="Status changed" value={s.statusChanged} accent="text-amber-400" />
-        <Stat label="Amount variance" value={s.valueDiff} accent="text-sky-400" />
-        <Stat
-          label="Matched"
-          value={s.matched}
-          accent="text-mint-400"
-          foot={s.fuzzyMatches > 0 ? `${s.fuzzyMatches} via fuzzy pairing` : undefined}
-        />
-        <Stat label="In scope" value={s.inScope} />
-        <Stat label="Out of scope" value={s.outOfScope} accent="text-ink-300" />
-        <Stat label="New in current file" value={s.newInCurrent} accent="text-ink-300" />
+        <Stat label="Gaps — uncovered risks" value={s.gaps} accent="text-coral-400" big sub="no matching control found" />
+        <Stat label="Open exceptions in scope" value={s.openInScope} />
+        <Stat label="Covered by a control" value={s.covered} accent="text-mint-400" sub={`${fmtPct(s.openInScope ? s.covered / s.openInScope : 0)} coverage`} />
+        <Stat label="Low confidence — audit" value={s.low} accent="text-amber-400" sub="borderline matches to verify" />
+        <Stat label="High confidence" value={s.high} accent="text-mint-400" />
+        <Stat label="Medium confidence" value={s.medium} accent="text-sky-400" />
+        <Stat label="Controls matched" value={s.controlsMatched} sub={`of ${s.controlRows} in framework`} />
+        <Stat label="Controls never matched" value={s.controlsUnused} accent="text-ink-300" />
+        <Stat label="Out of scope" value={s.outOfScope} accent="text-ink-300" sub="closed or after cutoff" />
         <Stat label="Baseline rows" value={s.baselineRows} />
-        <div className="rounded-sm border border-ink-700 bg-ink-850/80 px-4 py-3">
-          <p className="font-mono text-[10px] uppercase tracking-widest text-ink-400">Current file rows</p>
-          <p className="font-display text-3xl font-bold tabular-nums text-ink-100">{s.currentRows}</p>
-        </div>
       </div>
 
       {/* filters + search */}
@@ -186,15 +157,17 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
               onClick={() => setFilter(f.key)}
               className={`flex items-center gap-2 rounded-sm border px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider transition-all duration-200 active:scale-95 ${
                 active
-                  ? f.meta
-                    ? f.meta.badge
-                    : f.key === "fuzzy"
-                      ? "border-amber-400/50 bg-amber-400/10 text-amber-400"
-                      : "border-ink-200/60 bg-ink-100/10 text-ink-100"
+                  ? f.key === "gap"
+                    ? "border-coral-400/60 bg-coral-400/10 text-coral-400"
+                    : f.key === "out_of_scope" || f.key === "all"
+                      ? "border-ink-200/60 bg-ink-100/10 text-ink-100"
+                      : CONF_META[f.key as Confidence]
+                        ? CONF_META[f.key as Confidence].badge
+                        : "border-mint-400/50 bg-mint-400/10 text-mint-400"
                   : "border-ink-700 bg-ink-900/60 text-ink-300 hover:border-ink-500 hover:text-ink-100"
               }`}
             >
-              {(f.meta || f.dot) && <span className={`h-1.5 w-1.5 rounded-full ${f.meta ? f.meta.dot : f.dot}`} />}
+              {f.dot && <span className={`h-1.5 w-1.5 rounded-full ${f.dot}`} />}
               {f.label}
               <span className={`tabular-nums ${active ? "" : "text-ink-500"}`}>{f.count}</span>
             </button>
@@ -208,112 +181,136 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search key, dept, description…"
+            placeholder="Search issue, control, shared terms…"
             className="w-full rounded-sm border border-ink-700 bg-ink-900/70 py-2 pl-8 pr-3 font-mono text-xs text-ink-100 outline-none transition-colors placeholder:text-ink-500 focus:border-sky-400/60"
           />
         </div>
       </div>
 
-      {/* table */}
+      {/* coverage table */}
       <div className="overflow-hidden rounded-md border border-ink-700 bg-ink-900/70">
         <div className="code-scroll overflow-x-auto">
-          <table className="recon-table w-full min-w-[920px] text-left text-sm">
+          <table className="recon-table w-full min-w-[1020px] text-left text-sm">
             <thead>
               <tr className="border-b border-ink-700 bg-ink-850/90 font-mono text-[10px] uppercase tracking-widest text-ink-400">
-                <th className="px-4 py-3 font-medium">Key</th>
-                <th className="px-4 py-3 font-medium">Description</th>
-                <th className="px-4 py-3 font-medium">Open date</th>
-                <th className="px-4 py-3 font-medium">Baseline status</th>
-                <th className="px-4 py-3 font-medium">Current status</th>
-                <th className="px-4 py-3 text-right font-medium">Variance</th>
+                <th className="px-4 py-3 font-medium">Ecap exception</th>
+                <th className="px-4 py-3 font-medium">Opened</th>
+                <th className="px-4 py-3 font-medium">Business line</th>
+                <th className="px-4 py-3 font-medium">Control-testing match</th>
+                <th className="px-4 py-3 font-medium">Matched on</th>
+                <th className="px-4 py-3 font-medium">Score</th>
+                <th className="px-4 py-3 font-medium">Confidence</th>
+                <th className="px-4 py-3 font-medium">Attested / perf</th>
                 <th className="px-4 py-3 font-medium">Verdict</th>
               </tr>
             </thead>
             <tbody>
               {visible.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center font-mono text-xs text-ink-400">
+                  <td colSpan={9} className="px-4 py-10 text-center font-mono text-xs text-ink-400">
                     Nothing in this slice — adjust the filter or the search.
                   </td>
                 </tr>
               )}
-              {visible.map((r, i) => {
-                const meta = r.category === "out_of_scope" ? null : CATEGORY_META[r.category];
-                const keyRewritten =
-                  r.currKey != null &&
-                  r.currKey.replace(/[^a-z0-9]/gi, "").toLowerCase() !==
-                    r.key.replace(/[^a-z0-9]/gi, "").toLowerCase();
-                return (
-                  <tr
-                    key={`${r.key}-${i}`}
-                    className="animate-row-in border-b border-ink-800/80 last:border-0"
-                    style={{ animationDelay: `${Math.min(i * 25, 400)}ms` }}
-                  >
-                    <td className="px-4 py-2.5">
-                      <span className="font-mono text-xs font-semibold text-ink-100">{r.key}</span>
-                      {keyRewritten && (
-                        <span className="mt-0.5 block font-mono text-[10px] text-amber-400/90" title="Key as written in the current file">
-                          → {r.currKey}
-                        </span>
-                      )}
-                    </td>
-                    <td className={`max-w-[280px] truncate px-4 py-2.5 text-xs ${r.category === "out_of_scope" ? "text-ink-500" : "text-ink-200"}`} title={r.description}>
-                      {r.description || "—"}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-xs text-ink-300">{fmtDate(r.date)}</td>
-                    <td className="px-4 py-2.5">
-                      <span className="font-mono text-xs text-ink-200">{r.baseStatus || "—"}</span>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      {r.currStatus === "not found" ? (
-                        <span className="font-mono text-xs font-semibold text-coral-400">⌀ not found</span>
-                      ) : (
-                        <span className={`font-mono text-xs ${r.category === "status_changed" ? "font-semibold text-amber-400" : "text-ink-200"}`}>
-                          {r.currStatus}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-mono text-xs tabular-nums">
-                      {r.variance == null ? (
-                        <span className="text-ink-500">—</span>
-                      ) : (
-                        <span className={Math.abs(r.variance) > 0 ? (r.variance > 0 ? "text-sky-400" : "text-coral-400") : "text-ink-300"}>
-                          {r.variance > 0 ? "+" : ""}
-                          {fmtNum(r.variance)}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex flex-col items-start gap-1">
-                        {meta ? (
-                          <span className={`inline-flex items-center gap-1.5 rounded-sm border px-2 py-1 font-mono text-[10px] uppercase tracking-wider ${meta.badge}`}>
-                            <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                            {meta.short}
-                          </span>
-                        ) : (
-                          <span className="font-mono text-[10px] uppercase tracking-wider text-ink-500">skipped</span>
-                        )}
-                        {r.matchKind === "fuzzy" && (
+              {visible.map((r, i) => (
+                <tr
+                  key={`${r.issueRef}-${i}`}
+                  className="animate-row-in border-b border-ink-800/80 align-top last:border-0"
+                  style={{ animationDelay: `${Math.min(i * 25, 400)}ms` }}
+                >
+                  <td className="max-w-[300px] px-4 py-2.5">
+                    <p className="font-mono text-xs font-semibold text-ink-100">{r.issueRef || "—"}</p>
+                    <p className={`truncate text-[11px] ${r.category === "out_of_scope" ? "text-ink-500" : "text-ink-300"}`} title={r.issueDesc}>
+                      {r.issueDesc || "—"}
+                    </p>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-ink-300">{fmtDate(r.date)}</td>
+                  <td className="max-w-[170px] truncate px-4 py-2.5 font-mono text-[11px] text-ink-300" title={r.business}>
+                    {r.business || "—"}
+                  </td>
+                  <td className="max-w-[260px] px-4 py-2.5">
+                    {r.category === "gap" ? (
+                      <span className="font-mono text-xs font-semibold text-coral-400">⌀ no control match</span>
+                    ) : r.category === "out_of_scope" ? (
+                      <span className="font-mono text-xs text-ink-500">—</span>
+                    ) : (
+                      <>
+                        <p className="font-mono text-xs font-semibold text-mint-300">{r.controlRef}</p>
+                        <p className="truncate text-[11px] text-ink-300" title={r.controlDesc}>
+                          {r.controlDesc}
+                        </p>
+                      </>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-ink-400">
+                    {r.matchedField || "—"}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {r.category === "covered" ? (
+                      <div
+                        className="flex items-center gap-2"
+                        title={r.shared.length ? `shared terms: ${r.shared.join(", ")}` : undefined}
+                      >
+                        <span className="h-1.5 w-14 overflow-hidden rounded-full bg-ink-700">
                           <span
-                            className="inline-flex items-center gap-1 rounded-sm border border-amber-400/40 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-amber-400"
-                            title="Paired by fuzzy similarity, not exact key"
-                          >
-                            ≈ {Math.round((r.matchScore ?? 0) * 100)}% match
-                          </span>
-                        )}
-                        {r.fieldDiffs.length > 0 && (
-                          <span
-                            className="inline-flex cursor-help items-center gap-1 rounded-sm border border-sky-400/40 bg-sky-400/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-sky-400"
-                            title={r.fieldDiffs.map((d) => `${d.field}: “${d.base}” → “${d.curr}”`).join("\n")}
-                          >
-                            Δ {r.fieldDiffs.map((d) => d.field).join(" · ")}
-                          </span>
-                        )}
+                            className={`block h-full rounded-full transition-all duration-700 ${
+                              r.confidence === "high" ? "bg-mint-400" : r.confidence === "medium" ? "bg-sky-400" : "bg-amber-400"
+                            }`}
+                            style={{ width: `${Math.round(r.score * 100)}%` }}
+                          />
+                        </span>
+                        <span className={`font-mono text-xs tabular-nums ${r.confidence ? CONF_META[r.confidence].text : ""}`}>
+                          {fmtPct(r.score)}
+                        </span>
                       </div>
-                    </td>
-                  </tr>
-                );
-              })}
+                    ) : (
+                      <span className="font-mono text-xs text-ink-600">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {r.confidence ? (
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-sm border px-2 py-1 font-mono text-[10px] uppercase tracking-wider ${CONF_META[r.confidence].badge}`}
+                        title={r.shared.length ? `shared terms: ${r.shared.join(", ")}` : undefined}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${CONF_META[r.confidence].dot}`} />
+                        {CONF_META[r.confidence].label}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-ink-500">
+                        {r.category === "gap" ? "n/a" : "skipped"}
+                      </span>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-ink-300">
+                    {r.category === "covered" ? (
+                      <>
+                        {r.attested || "—"}
+                        {r.performance && <span className="text-ink-500"> · {r.performance}</span>}
+                      </>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {r.category === "gap" ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-sm border border-coral-400/50 bg-coral-400/10 px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-coral-400">
+                        <span className="h-1.5 w-1.5 rounded-full bg-coral-400" />
+                        Gap
+                      </span>
+                    ) : r.category === "covered" ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-sm border border-mint-400/40 bg-mint-400/5 px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-mint-400">
+                        <span className="h-1.5 w-1.5 rounded-full bg-mint-400" />
+                        Covered
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-ink-500" title={r.scopeReason}>
+                        {r.scopeReason ?? "out of scope"}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
@@ -321,7 +318,7 @@ export default function Results({ result, cfg }: { result: ReconResult; cfg: Rec
           <span>
             showing {visible.length} of {result.rows.length} baseline rows
           </span>
-          <span>sorted by severity</span>
+          <span>sorted audit-first: gaps, then weakest matches</span>
         </div>
       </div>
     </div>

@@ -1,76 +1,58 @@
 import type { WorkbookData } from "./engine";
 
-/* A realistic Ecap exceptions baseline + a current-period export from a
-   DIFFERENT system: column names don't line up, the department column is
-   spelled differently, and one item even got renumbered over there.     */
+/* A realistic ECAP issue log (baseline) plus a control-testing framework.
+   The two datasets share NO column names and no common key — pairing can
+   only happen on fuzzy risk text, which is exactly what this tool is for. */
 
 export const sampleBaseline: WorkbookData = {
-  name: "Ecap_Exceptions_Baseline_2025.xlsx",
-  sheet: "Exceptions",
+  name: "ECAP_Issue_Log_Baseline.xlsx",
+  sheet: "Issues",
   isSample: true,
-  headers: ["Ecap Ref", "Cost Centre", "Narrative", "Raised", "Status", "Owner", "Exposure (EUR)"],
+  headers: [
+    "tblID", "IssueNo", "ImpAff", "ImpBus", "IssueDesc", "IssueSource",
+    "IssueOwner", "RiskCat", "RiskRating", "IssueStatus", "InputDate",
+    "IssueCloseDate", "BusImpact", "riskArea", "capRef", "capStatus",
+  ],
   rows: [
-    { "Ecap Ref": "ECAP-1041", "Cost Centre": "EPI-Cards", Narrative: "Unreconciled nostro break — GBP ledger", Raised: new Date(2025, 8, 12), Status: "Open", Owner: "M. Duarte", "Exposure (EUR)": 18420.55 },
-    { "Ecap Ref": "ECAP-1042", "Cost Centre": "EPI-Cards", Narrative: "Missing invoice backup — vendor 88113", Raised: new Date(2025, 8, 29), Status: "Open", Owner: "S. Kaur", "Exposure (EUR)": 3150.0 },
-    { "Ecap Ref": "ECAP-1047", "Cost Centre": "CORP-AP", Narrative: "Duplicate payment suspect — batch 77C", Raised: new Date(2025, 9, 3), Status: "Pending", Owner: "J. Okafor", "Exposure (EUR)": 96750.1 },
-    { "Ecap Ref": "ECAP-1052", "Cost Centre": "MKT-RISK", Narrative: "FX revaluation mismatch — desk 4", Raised: new Date(2025, 9, 17), Status: "Open", Owner: "M. Duarte", "Exposure (EUR)": 12890.44 },
-    { "Ecap Ref": "ECAP-1058", "Cost Centre": "EPI-Cards", Narrative: "Suspense balance aged > 90 days", Raised: new Date(2025, 10, 5), Status: "Open", Owner: "L. Fontaine", "Exposure (EUR)": 45210.0 },
-    { "Ecap Ref": "ECAP-1061", "Cost Centre": "EPI-Cards", Narrative: "Card scheme settlement gap — Oct cycle", Raised: new Date(2025, 10, 14), Status: "In Progress", Owner: "S. Kaur", "Exposure (EUR)": 7320.25 },
-    { "Ecap Ref": "ECAP-1064", "Cost Centre": "CORP-AP", Narrative: "Manual journal without approval trail", Raised: new Date(2025, 10, 21), Status: "Open", Owner: "J. Okafor", "Exposure (EUR)": 22100.0 },
-    { "Ecap Ref": "ECAP-1069", "Cost Centre": "IC-210", Narrative: "Intercompany mismatch — entity 210 vs 214", Raised: new Date(2025, 11, 2), Status: "Open", Owner: "L. Fontaine", "Exposure (EUR)": 60540.75 },
-    { "Ecap Ref": "ECAP-1073", "Cost Centre": "CORP-5519", Narrative: "Aged receivable — counterparty 5519 disputed", Raised: new Date(2025, 11, 9), Status: "Pending", Owner: "M. Duarte", "Exposure (EUR)": 15480.0 },
-    { "Ecap Ref": "ECAP-1077", "Cost Centre": "HR-PAY", Narrative: "Payroll accrual true-up outstanding", Raised: new Date(2025, 11, 18), Status: "Open", Owner: "S. Kaur", "Exposure (EUR)": 8920.6 },
-    { "Ecap Ref": "ECAP-1080", "Cost Centre": "MKT-RISK", Narrative: "Collateral call difference — repo book", Raised: new Date(2025, 11, 30), Status: "Open", Owner: "J. Okafor", "Exposure (EUR)": 132000.0 },
-    { "Ecap Ref": "ECAP-1083", "Cost Centre": "TAX-VAT", Narrative: "VAT reclaim pending — FY25 Q3", Raised: new Date(2026, 0, 8), Status: "Open", Owner: "L. Fontaine", "Exposure (EUR)": 27310.9 },
-    { "Ecap Ref": "ECAP-1086", "Cost Centre": "EPI-ATM", Narrative: "ATM cash difference — branch 118", Raised: new Date(2026, 0, 15), Status: "Pending", Owner: "M. Duarte", "Exposure (EUR)": 1240.0 },
-    { "Ecap Ref": "ECAP-1090", "Cost Centre": "CUST-FEE", Narrative: "Fee income break — custody statements", Raised: new Date(2026, 1, 4), Status: "Open", Owner: "S. Kaur", "Exposure (EUR)": 9875.35 },
-    { "Ecap Ref": "ECAP-1094", "Cost Centre": "MKT-RISK", Narrative: "Late settlement fail — ISDA 2209", Raised: new Date(2026, 1, 19), Status: "Open", Owner: "J. Okafor", "Exposure (EUR)": 54000.0 },
-    { "Ecap Ref": "ECAP-1097", "Cost Centre": "IT-SOFT", Narrative: "Prepaid software amortisation gap", Raised: new Date(2026, 2, 2), Status: "Open", Owner: "L. Fontaine", "Exposure (EUR)": 6400.0 },
-    { "Ecap Ref": "ECAP-1101", "Cost Centre": "MKT-RISK", Narrative: "Trade break — listed derivatives Mar", Raised: new Date(2026, 2, 11), Status: "In Progress", Owner: "M. Duarte", "Exposure (EUR)": 41230.8 },
-    { "Ecap Ref": "ECAP-0995", "Cost Centre": "CORP-AP", Narrative: "Closed — 2024 ledger tidy-up", Raised: new Date(2025, 5, 20), Status: "Closed", Owner: "S. Kaur", "Exposure (EUR)": 2100.0 },
-    { "Ecap Ref": "ECAP-1010", "Cost Centre": "CORP-AP", Narrative: "Closed — duplicate vendor credit note", Raised: new Date(2025, 6, 30), Status: "Closed", Owner: "J. Okafor", "Exposure (EUR)": 540.5 },
+    { tblID: 299, IssueNo: "EPI/201809/0001", ImpAff: "EPI", ImpBus: "EPIE1171 EPI-IT OPERATIONS", IssueDesc: "Data analytics revealed 12 xpress accounts with debit balances in Ghana. Failed transactions were not reversed before customers withdrew funds through other channels.", IssueSource: "External Auditor Reviews", IssueOwner: "a.faye@eprocess.example", RiskCat: "Processes — inadequate implementation of policies", RiskRating: "Medium", IssueStatus: "O", InputDate: "21/09/2018", IssueCloseDate: "", BusImpact: "Operational Efficiency", riskArea: "Core IT Infrastructure", capRef: "EPI/201809/0001-CAP-01", capStatus: "O" },
+    { tblID: 300, IssueNo: "EPI/201809/0002", ImpAff: "EPI", ImpBus: "EPIE0008 EPI-CENTRALISED RECONCILIATION", IssueDesc: "Staff in thirty affiliates had unrestricted access to confidential reports on the Business Objects platform; tellers could view reports reserved for senior management.", IssueSource: "Internal Audit Reviews", IssueOwner: "a.faye@eprocess.example", RiskCat: "People — lack of segregation of duties", RiskRating: "Medium", IssueStatus: "O", InputDate: "21/09/2018", IssueCloseDate: "", BusImpact: "Operational Efficiency", riskArea: "Core IT Infrastructure", capRef: "EPI/201809/0002-CAP-01", capStatus: "C" },
+    { tblID: 318, IssueNo: "EPI/201902/0014", ImpAff: "EPI", ImpBus: "EPI-CARD OPERATIONS", IssueDesc: "Wrong inter-affiliate net settlement extracts uploaded, causing revenue loss on settlement of inter-affiliate transactions.", IssueSource: "Internal Audit Reviews", IssueOwner: "s.mensah@eprocess.example", RiskCat: "Execution, delivery & process management", RiskRating: "High", IssueStatus: "O", InputDate: "12/02/2019", IssueCloseDate: "", BusImpact: "Financial Loss", riskArea: "Card Operations", capRef: "EPI/201902/0014-CAP-01", capStatus: "O" },
+    { tblID: 325, IssueNo: "EPI/201904/0007", ImpAff: "EPI", ImpBus: "EPI-CARD OPERATIONS", IssueDesc: "Wrong CMS rate uploaded for card transactions before treasury confirmation.", IssueSource: "Regulatory Reviews", IssueOwner: "s.mensah@eprocess.example", RiskCat: "Execution, delivery & process management", RiskRating: "Medium", IssueStatus: "O", InputDate: "03/04/2019", IssueCloseDate: "", BusImpact: "Financial Loss", riskArea: "Card Operations", capRef: "EPI/201904/0007-CAP-01", capStatus: "O" },
+    { tblID: 331, IssueNo: "EPI/201906/0021", ImpAff: "EPI", ImpBus: "EPI-CARD OPERATIONS", IssueDesc: "Maker-checker was bypassed on manual journal entries in card settlement.", IssueSource: "Internal Audit Reviews", IssueOwner: "k.owusu@eprocess.example", RiskCat: "Processes — poor execution of procedures", RiskRating: "Medium", IssueStatus: "O", InputDate: "18/06/2019", IssueCloseDate: "", BusImpact: "Operational Efficiency", riskArea: "Card Operations", capRef: "EPI/201906/0021-CAP-01", capStatus: "O" },
+    { tblID: 342, IssueNo: "EPI/201911/0009", ImpAff: "EPI", ImpBus: "EPIE0008 EPI-CENTRALISED RECONCILIATION", IssueDesc: "Suspense account differences aged over 90 days remain unreconciled.", IssueSource: "External Auditor Reviews", IssueOwner: "k.owusu@eprocess.example", RiskCat: "Processes — inadequate implementation of policies", RiskRating: "High", IssueStatus: "O", InputDate: "05/11/2019", IssueCloseDate: "", BusImpact: "Financial Loss", riskArea: "Reconciliation", capRef: "EPI/201911/0009-CAP-01", capStatus: "O" },
+    { tblID: 350, IssueNo: "EPI/202001/0003", ImpAff: "EPI", ImpBus: "EPIE1171 EPI-IT OPERATIONS", IssueDesc: "Duplicate customer payments were not detected during batch processing.", IssueSource: "Internal Audit Reviews", IssueOwner: "a.faye@eprocess.example", RiskCat: "Execution, delivery & process management", RiskRating: "High", IssueStatus: "O", InputDate: "14/01/2020", IssueCloseDate: "", BusImpact: "Financial Loss", riskArea: "Core IT Infrastructure", capRef: "EPI/202001/0003-CAP-01", capStatus: "O" },
+    { tblID: 356, IssueNo: "EPI/201908/0018", ImpAff: "EPI", ImpBus: "EPIE0008 EPI-CENTRALISED RECONCILIATION", IssueDesc: "Tellers accessed confidential management information on the reporting platform without restriction.", IssueSource: "Internal Audit Reviews", IssueOwner: "s.mensah@eprocess.example", RiskCat: "People — lack of segregation of duties", RiskRating: "Medium", IssueStatus: "O", InputDate: "22/08/2019", IssueCloseDate: "", BusImpact: "Reputational", riskArea: "Core IT Infrastructure", capRef: "EPI/201908/0018-CAP-01", capStatus: "O" },
+    { tblID: 287, IssueNo: "EPI/201807/0033", ImpAff: "EPI", ImpBus: "EPI-CARD OPERATIONS", IssueDesc: "Legacy FX revaluation mismatch on desk 4.", IssueSource: "Regulatory Reviews", IssueOwner: "k.owusu@eprocess.example", RiskCat: "Execution, delivery & process management", RiskRating: "Low", IssueStatus: "C", InputDate: "30/07/2018", IssueCloseDate: "28/05/2021", BusImpact: "Operational Efficiency", riskArea: "Card Operations", capRef: "EPI/201807/0033-CAP-01", capStatus: "C" },
+    { tblID: 401, IssueNo: "EPI/202605/0002", ImpAff: "EPI", ImpBus: "EPI-CARD OPERATIONS", IssueDesc: "Card scheme settlement gap for the May cycle.", IssueSource: "Internal Audit Reviews", IssueOwner: "s.mensah@eprocess.example", RiskCat: "Execution, delivery & process management", RiskRating: "Medium", IssueStatus: "O", InputDate: "15/05/2026", IssueCloseDate: "", BusImpact: "Financial Loss", riskArea: "Card Operations", capRef: "EPI/202605/0002-CAP-01", capStatus: "O" },
   ],
 };
-
-/* Different system, different headers:
-   "Ref No" instead of "Ecap Ref", "Dept" instead of "Cost Centre",
-   "State" instead of "Status", "Amount" instead of "Exposure (EUR)".   */
 
 export const sampleCurrent: WorkbookData = {
-  name: "Open_Items_Current_2026-03.xlsx",
-  sheet: "Items",
+  name: "Control_Testing_Framework_2026Q1.xlsx",
+  sheet: "Controls",
   isSample: true,
-  headers: ["Ref No", "Dept", "Description", "Open Date", "State", "Owner", "Amount"],
+  headers: [
+    "EntityReference", "EntityDescription", "EntityLocation", "ControlReference",
+    "ControlShortDescription", "ControlOwner", "RiskReference", "RiskDescription",
+    "RiskDescriptionLong", "LastAssessmentDate", "IsAttested", "Performance Detail",
+  ],
   rows: [
-    { "Ref No": "ECAP-1041", Dept: "EPI-Cards", Description: "Unreconciled nostro break — GBP ledger", "Open Date": new Date(2025, 8, 12), State: "Open", Owner: "M. Duarte", Amount: 18420.55 },
-    { "Ref No": "ECAP-1042", Dept: "EPI-Cards", Description: "Missing invoice backup — vendor 88113", "Open Date": new Date(2025, 8, 29), State: "Open", Owner: "S. Kaur", Amount: 3150.0 },
-    { "Ref No": "ECAP-1047", Dept: "CORP-AP", Description: "Duplicate payment suspect — batch 77C", "Open Date": new Date(2025, 9, 3), State: "Closed", Owner: "J. Okafor", Amount: 96750.1 },
-    { "Ref No": "ECAP-1052", Dept: "MKT-RISK", Description: "FX revaluation mismatch — desk 4", "Open Date": new Date(2025, 9, 17), State: "Open", Owner: "M. Duarte", Amount: 14210.0 },
-    { "Ref No": "ECAP-1058", Dept: "EPI2333 EPI-Cards", Description: "Suspense balance aged > 90 days", "Open Date": new Date(2025, 10, 5), State: "Open", Owner: "L. Fontaine", Amount: 45210.0 },
-    { "Ref No": "ECAP-1061", Dept: "EPI-Cards", Description: "Card scheme settlement gap — Oct cycle", "Open Date": new Date(2025, 10, 14), State: "In Progress", Owner: "S. Kaur", Amount: 7320.25 },
-    { "Ref No": "ECAP-1069", Dept: "IC-210", Description: "Intercompany mismatch — entity 210 vs 214", "Open Date": new Date(2025, 11, 2), State: "Open", Owner: "L. Fontaine", Amount: 60540.75 },
-    { "Ref No": "ECAP-1073-R", Dept: "CORP5519-AR", Description: "Aged receivable — counterparty 5519 disputed", "Open Date": new Date(2025, 11, 9), State: "Pending", Owner: "M. Duarte", Amount: 15480.0 },
-    { "Ref No": "ECAP-1077", Dept: "HR-PAY", Description: "Payroll accrual true-up outstanding", "Open Date": new Date(2025, 11, 18), State: "Open", Owner: "S. Kaur", Amount: 8920.6 },
-    { "Ref No": "ECAP-1080", Dept: "MKT-RISK", Description: "Collateral call difference — repo book", "Open Date": new Date(2025, 11, 30), State: "Open", Owner: "J. Okafor", Amount: 132000.0 },
-    { "Ref No": "ECAP-1083", Dept: "TAX-VAT", Description: "VAT reclaim pending — FY25 Q3", "Open Date": new Date(2026, 0, 8), State: "Open", Owner: "L. Fontaine", Amount: 27310.9 },
-    { "Ref No": "ECAP-1086", Dept: "EPI-ATM", Description: "ATM cash difference — branch 118", "Open Date": new Date(2026, 0, 15), State: "Pending", Owner: "M. Duarte", Amount: 1240.0 },
-    { "Ref No": "ECAP-1090", Dept: "CUST-FEE", Description: "Fee income break — custody statements", "Open Date": new Date(2026, 1, 4), State: "Open", Owner: "S. Kaur", Amount: 9875.35 },
-    { "Ref No": "ECAP-1094", Dept: "MKT-RISK", Description: "Late settlement fail — ISDA 2209", "Open Date": new Date(2026, 1, 19), State: "Open", Owner: "J. Okafor", Amount: 54000.0 },
-    { "Ref No": "ECAP-1097", Dept: "IT-SOFT", Description: "Prepaid software amortisation gap", "Open Date": new Date(2026, 2, 2), State: "Open", Owner: "L. Fontaine", Amount: 6400.0 },
-    { "Ref No": "ECAP-1101", Dept: "MKT-RISK", Description: "Trade break — listed derivatives Mar", "Open Date": new Date(2026, 2, 11), State: "In Progress", Owner: "M. Duarte", Amount: 41230.8 },
-    { "Ref No": "ECAP-0995", Dept: "CORP-AP", Description: "Closed — 2024 ledger tidy-up", "Open Date": new Date(2025, 5, 20), State: "Closed", Owner: "S. Kaur", Amount: 2100.0 },
-    { "Ref No": "ECAP-1115", Dept: "OPS-WIRE", Description: "New break — wire recall in flight", "Open Date": new Date(2026, 2, 24), State: "Open", Owner: "J. Okafor", Amount: 11200.0 },
+    { EntityReference: "ENT001382", EntityDescription: "EPI-CARD OPERATIONS", EntityLocation: "EPROCESS GHANA", ControlReference: "CTR069607", ControlShortDescription: "Entry review and document protection", ControlOwner: "DBA Database Administrator", RiskReference: 67031, RiskDescription: "Revenue loss due to upload of wrong inter-affiliate net settlement", RiskDescriptionLong: "Risk of uploading wrong inter-affiliate net settlement resulting into revenue loss", LastAssessmentDate: "30/01/2026", IsAttested: "Yes", "Performance Detail": "Satisfactory" },
+    { EntityReference: "ENT001382", EntityDescription: "EPI-CARD OPERATIONS", EntityLocation: "EPROCESS GHANA", ControlReference: "CTR069608", ControlShortDescription: "Rate review", ControlOwner: "DBA Database Administrator", RiskReference: 67032, RiskDescription: "Revenue loss due to upload of wrong rate in CMS and Postilion", RiskDescriptionLong: "Risk of loading the wrong rate in CMS and Postilion causing potential revenue loss which are forex related", LastAssessmentDate: "30/01/2026", IsAttested: "Yes", "Performance Detail": "Satisfactory" },
+    { EntityReference: "ENT001208", EntityDescription: "EPI-CENTRALISED RECONCILIATION", EntityLocation: "EPROCESS GHANA", ControlReference: "CTR071215", ControlShortDescription: "Logical access review", ControlOwner: "IT Security Officer", RiskReference: 67095, RiskDescription: "Unrestricted staff access to confidential reports on the Business Objects platform", RiskDescriptionLong: "Risk that staff access confidential management reports on Business Objects without restriction", LastAssessmentDate: "22/02/2026", IsAttested: "Yes", "Performance Detail": "Needs improvement" },
+    { EntityReference: "ENT001171", EntityDescription: "EPI-IT OPERATIONS", EntityLocation: "EPROCESS GHANA", ControlReference: "CTR071310", ControlShortDescription: "Failed transaction monitoring", ControlOwner: "Core Banking Manager", RiskReference: 67110, RiskDescription: "Xpress accounts holding debit balances from failed transactions not reversed", RiskDescriptionLong: "Risk that failed transactions are not reversed leaving xpress accounts with debit balances", LastAssessmentDate: "15/03/2026", IsAttested: "No", "Performance Detail": "In progress" },
+    { EntityReference: "ENT000915", EntityDescription: "EPI-BRANCH OPERATIONS", EntityLocation: "EPROCESS GHANA", ControlReference: "CTR070101", ControlShortDescription: "Vault limit monitoring", ControlOwner: "Branch Operations Manager", RiskReference: 67040, RiskDescription: "Cash vault limits exceeded at branch locations", RiskDescriptionLong: "Risk that branch vaults hold cash above approved limits overnight", LastAssessmentDate: "10/02/2026", IsAttested: "Yes", "Performance Detail": "Satisfactory" },
+    { EntityReference: "ENT000915", EntityDescription: "EPI-BRANCH OPERATIONS", EntityLocation: "EPROCESS GHANA", ControlReference: "CTR070342", ControlShortDescription: "Dormant account review", ControlOwner: "Branch Operations Manager", RiskReference: 67055, RiskDescription: "Dormant account reactivation without approval", RiskDescriptionLong: "Risk that dormant accounts are reactivated without appropriate approval", LastAssessmentDate: "10/02/2026", IsAttested: "Yes", "Performance Detail": "Satisfactory" },
+    { EntityReference: "ENT000733", EntityDescription: "EPI-PROCUREMENT", EntityLocation: "EPROCESS GHANA", ControlReference: "CTR069950", ControlShortDescription: "Vendor master review", ControlOwner: "Procurement Lead", RiskReference: 67021, RiskDescription: "Unapproved changes to the vendor master file", RiskDescriptionLong: "Risk of unapproved changes to vendor master data leading to fraudulent payments", LastAssessmentDate: "05/03/2026", IsAttested: "Yes", "Performance Detail": "Satisfactory" },
   ],
 };
 
-/* baseline has 17 open-before-cutoff items. Expected verdict:
-   missing in current  -> ECAP-1064                          (1 exception)
-   closed in current   -> ECAP-1047                          (1 status changed)
-   revalued in current -> ECAP-1052 (+1319.56)               (1 value diff)
-   fuzzy-matched       -> ECAP-1073 ~ "ECAP-1073-R",
-                          dept "CORP-5519" -> "CORP5519-AR"  (1 fuzzy)
-   dept wording only   -> ECAP-1058 "EPI-Cards" ->
-                          "EPI2333 EPI-Cards"                (field diff)
-   matched             -> the remaining 13
-   out of scope        -> ECAP-0995, ECAP-1010 (closed)      (2)
-   new in current      -> ECAP-1115                          (1)              */
+/* Expected outcome with default settings (cutoff 01 Apr 2026):
+   covered HIGH    EPI/201902/0014 ↔ 67031 (settlement wording nearly identical)
+   covered HIGH    EPI/201809/0002 ↔ CTR071215 (Business Objects access)
+   covered HIGH    EPI/201809/0001 ↔ CTR071310 (xpress debit balances)
+   covered MEDIUM  EPI/201908/0018 ↔ CTR071215 (tellers / confidential reports)
+   covered LOW     EPI/201904/0007 ↔ 67032 (CMS rate — borderline, audit it)
+   GAPS            EPI/201906/0021, EPI/201911/0009, EPI/202001/0003
+   out of scope    EPI/201807/0033 (closed) · EPI/202605/0002 (opened after cutoff)
+   controls never matched: CTR070101, CTR070342, CTR069950                     */
