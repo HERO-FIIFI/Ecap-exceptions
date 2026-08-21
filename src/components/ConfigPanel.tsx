@@ -124,8 +124,8 @@ export default function ConfigPanel({ cfg, onChange, base, curr }: Props) {
             <div className="grid grid-cols-3 gap-3">
               {[
                 { k: "thLow" as const, label: "Match floor", chip: "bg-coral-400", hint: "below → gap" },
-                { k: "thMed" as const, label: "Medium ≥", chip: "bg-sky-400", hint: "borderline" },
-                { k: "thHigh" as const, label: "High ≥", chip: "bg-mint-400", hint: "trust it" },
+                { k: "thMed" as const, label: "Medium ≥", chip: "bg-sky-400", hint: "aligned lines" },
+                { k: "thHigh" as const, label: "High ≥", chip: "bg-mint-400", hint: "aligned + strong terms" },
               ].map((t) => (
                 <label key={t.k} className="block">
                   <span className="mb-1 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-ink-400">

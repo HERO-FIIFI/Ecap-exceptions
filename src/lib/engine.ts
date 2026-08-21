@@ -10,6 +10,7 @@ export type Confidence = "high" | "medium" | "low";
 export type RoleKey =
   | "baseRef"
   | "baseText"
+  | "baseText2"
   | "baseStatus"
   | "baseDate"
   | "baseBus"
@@ -35,6 +36,7 @@ export interface RoleDef {
 export const ROLE_DEFS: RoleDef[] = [
   { key: "baseRef", label: "Issue reference", side: "both", syn: ["issue no", "issue ref", "issue id", "issue number", "reference", "ref", "id"] },
   { key: "baseText", label: "Issue description", side: "both", matchField: true, syn: ["issue desc", "issue description", "description", "desc", "issue detail"] },
+  { key: "baseText2", label: "Issue impact / root", side: "both", optional: true, matchField: true, syn: ["issue impact", "impact", "issue root", "root cause", "issue compen", "bus impact"] },
   { key: "baseStatus", label: "Issue status", side: "both", syn: ["issue status", "status", "state"] },
   { key: "baseDate", label: "Opened / input date", side: "both", syn: ["input date", "open date", "opened", "date raised", "created", "logged"] },
   { key: "baseBus", label: "Business / entity line", side: "both", optional: true, syn: ["imp bus", "business", "business line", "entity", "department", "dept", "unit"] },
@@ -67,10 +69,13 @@ export interface CoverageRow {
   date: Date | null;
   controlRef: string;
   controlDesc: string;
+  controlEntity: string;
   matchedField: string;
   score: number;
   confidence: Confidence | null;
   shared: string[];
+  famShared: string[];
+  busAligned: boolean;
   attested: string;
   performance: string;
   category: Category;
@@ -200,10 +205,85 @@ const SYN_GROUPS: [string[], string][] = [
   [["approve", "approved", "approval", "unapproved"], "approve"],
   [["document", "documents", "documentation"], "document"],
   [["payment", "payments"], "payment"],
-  [["difference", "differences", "discrepancy", "discrepancies", "mismatch"], "difference"],
+  [["difference", "differences", "discrepancy", "discrepancies"], "difference"],
+  [["mismatch", "mismatches", "misstated", "misstatement"], "wrong"],
+  [["fx", "forex"], "fx"],
+  [["fail", "failed", "failure", "failures"], "fail"],
 ];
 const SYN: Record<string, string> = {};
 SYN_GROUPS.forEach(([members, canon]) => members.forEach((m) => (SYN[m] = canon)));
+
+/* Risk-theme families: lexically different words describing the SAME risk
+   driver — so "failed transactions reversed" can meet "wrong net
+   settlement" on theme even when they share almost no words. Applied to
+   synonym-canonical tokens.                                              */
+const FAMILIES: [RegExp, string][] = [
+  [/\b(transaction|settlement|payment|money|monies|debit|credit|reverse|reconcile|breaks?|ledger|suspense|nostro|vostro|wire|remittance)\b/, "settlements & reconciliation"],
+  [/\b(access|restriction|unrestricted|privilege|unauthorized|confidential|confidentiality|segregation|sod|permission)\b/, "access & confidentiality"],
+  [/\b(rate|fx|revaluation|pricing|exchange)\b/, "fx & rates"],
+  [/\b(upload|extract|entry|posting|posted|capture|loading)\b/, "data capture & upload"],
+  [/\b(account|balance|dormant)\b/, "accounts & balances"],
+  [/\b(duplicate|duplication|twice|double)\b/, "duplicates"],
+  [/\b(approve|approval|maker|checker|authorization|dual|bypass|officer|verification|override|authenticate)\b/, "approvals & dual control"],
+  [/\b(fraud|kyc|aml|impersonation)\b/, "fraud & kyc"],
+  [/\b(vendor|supplier|counterparty|customer|client)\b/, "customers & vendors"],
+  [/\b(detect|monitor|screen|review|check|inspect)\b/, "detection & review"],
+];
+
+function familyOf(tok: string): string | null {
+  for (const [re, fam] of FAMILIES) if (re.test(tok)) return fam;
+  return null;
+}
+
+/* Generic impact vocabulary ("financial loss", "revenue loss", …). It
+   supports a match but must never drive one on its own.                  */
+const GENERIC = new Set(
+  "loss financial revenue leakage exposure impact negative potential causing result resulting suffer suffered recovery operational error".split(/\s+/)
+);
+
+function famSet(toks: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const t of toks) {
+    if (GENERIC.has(t)) continue;
+    out.add(familyOf(t) ?? t); // ungrouped words stay as singletons
+  }
+  return out;
+}
+
+function genericSim(a: string[], b: string[]): number {
+  const A = new Set(a.filter((t) => GENERIC.has(t)));
+  const B = new Set(b.filter((t) => GENERIC.has(t)));
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  A.forEach((t) => {
+    if (B.has(t)) inter++;
+  });
+  return (2 * inter) / (A.size + B.size);
+}
+
+/* Business-line alignment: "EPIE1171 EPI-IT OPERATIONS" vs "EPI-CARD
+   OPERATIONS" -> {it} vs {card} -> NOT aligned. Org noise is stripped
+   first; an unmapped column gives the benefit of the doubt.             */
+const ORG_NOISE = new Set(
+  "epi epte eprocess group bank operations operation department dept unit team branch affiliate division".split(/\s+/)
+);
+
+function busTokens(s: string): string[] {
+  return tokenize(s, false).filter((t) => !ORG_NOISE.has(t) && !/^[a-z]+\d+$/.test(t));
+}
+
+export function busAligned(a: string, b: string): boolean {
+  if (!a.trim() || !b.trim()) return true; // unmapped -> benefit of the doubt
+  const ta = busTokens(a);
+  const tb = busTokens(b);
+  if (!ta.length || !tb.length) return true;
+  const B = new Set(tb);
+  let inter = 0;
+  ta.forEach((t) => {
+    if (B.has(t)) inter++;
+  });
+  return inter > 0 && inter / Math.min(ta.length, tb.length) >= 0.5;
+}
 
 export function tokenize(v: unknown, synonymsOn: boolean): string[] {
   const s = String(v ?? "")
@@ -277,6 +357,43 @@ export function textScore(
   return { score, shared: shared.sort((x, y) => y.length - x.length).slice(0, 8) };
 }
 
+export interface RiskScore {
+  score: number; // combined
+  lexical: number;
+  themes: number; // 0.6 * familyDice + 0.4 * min(genericSim, 0.6)
+  shared: string[]; // top shared lexical terms
+  famShared: string[]; // shared risk-theme labels
+}
+
+/**
+ * Combined risk-text score.
+ *   combined = max( lexical , 0.6·familyDice + 0.4·min(genericSim, 0.6) )
+ * Lexical overlap handles near-paraphrases; theme families catch pairs
+ * that describe the same risk driver in different words; generic impact
+ * terms ("financial loss") lift a match slightly but are capped so they
+ * can never carry one alone.
+ */
+export function riskScore(ta: string[], tb: string[], rawA: string, rawB: string): RiskScore {
+  const lex = textScore(ta, tb, rawA, rawB);
+
+  const FA = famSet(ta);
+  const FB = famSet(tb);
+  let famInter = 0;
+  const famShared: string[] = [];
+  FA.forEach((f) => {
+    if (FB.has(f)) {
+      famInter++;
+      if (f.includes(" ")) famShared.push(f); // family labels contain a space
+    }
+  });
+  const famDice = FA.size && FB.size && famInter ? (2 * famInter) / (FA.size + FB.size) : 0;
+  const g = genericSim(ta, tb);
+  const themes = 0.6 * famDice + 0.4 * Math.min(g, 0.6);
+
+  const score = Math.min(0.98, Math.max(lex.score, themes));
+  return { score, lexical: lex.score, themes, shared: lex.shared, famShared };
+}
+
 /* ================================================================== */
 /* Fuzzy column auto-detection                                         */
 /* ================================================================== */
@@ -303,6 +420,7 @@ export function autoConfig(base: WorkbookData, curr: WorkbookData): ReconConfig 
   const cfg: ReconConfig = {
     baseRef: "",
     baseText: "",
+    baseText2: "",
     baseStatus: "",
     baseDate: "",
     baseBus: "",
@@ -316,9 +434,9 @@ export function autoConfig(base: WorkbookData, curr: WorkbookData): ReconConfig 
     cutoff: "2026-04-01",
     dateFilterOn: true,
     openStatuses: "O, Open, In Progress, Pending, Active, Outstanding",
-    thLow: "0.50",
-    thMed: "0.65",
-    thHigh: "0.82",
+    thLow: "0.30",
+    thMed: "0.40",
+    thHigh: "0.55",
     synonymsOn: true,
   };
   const usedBase = new Set<string>();
@@ -376,11 +494,17 @@ export function fmtPct(score: number): string {
   return `${Math.round(score * 100)}%`;
 }
 
-export function confidenceOf(score: number, cfg: ReconConfig): Confidence {
-  const hi = parseFloat(cfg.thHigh) || 0.82;
-  const med = parseFloat(cfg.thMed) || 0.65;
-  if (score >= hi) return "high";
-  if (score >= med) return "medium";
+/**
+ * Confidence is governed by business-line alignment, per the audit rule:
+ *   HIGH   – business lines align AND strong risk-term match
+ *   MEDIUM – business lines align, weaker / generic-impact overlap
+ *   LOW    – thematic overlap across DIFFERENT business lines (audit!)
+ */
+export function confidenceOf(score: number, aligned: boolean, cfg: ReconConfig): Confidence {
+  const hi = parseFloat(cfg.thHigh) || 0.55;
+  const med = parseFloat(cfg.thMed) || 0.4;
+  if (aligned && score >= hi) return "high";
+  if (aligned && score >= med) return "medium";
   return "low";
 }
 
@@ -405,19 +529,19 @@ export function reconcile(
   const str = (r: Record<string, unknown>, col: string) =>
     col ? String(r[col] ?? "").trim() : "";
 
-  // Pre-tokenise the control-testing side once.
-  const matchFields: { col: string; label: string }[] = [];
-  if (cfg.currText) matchFields.push({ col: cfg.currText, label: cfg.currText });
-  if (cfg.currText2) matchFields.push({ col: cfg.currText2, label: cfg.currText2 });
+  // Text fields on each side that take part in the fuzzy matching.
+  const ctrlFields: { col: string; label: string }[] = [];
+  if (cfg.currText) ctrlFields.push({ col: cfg.currText, label: cfg.currText });
+  if (cfg.currText2) ctrlFields.push({ col: cfg.currText2, label: cfg.currText2 });
 
   const controls = curr.rows.map((r) => ({
     row: r,
     ref: str(r, cfg.currRef),
     desc: str(r, cfg.currText),
-    entityToks: tokenize(str(r, cfg.currEntity), cfg.synonymsOn),
+    entity: str(r, cfg.currEntity),
     attested: str(r, cfg.currAttested),
     perf: str(r, cfg.currPerf),
-    fields: matchFields
+    fields: ctrlFields
       .map((f) => {
         const raw = str(r, f.col);
         return { label: f.label, raw, toks: tokenize(raw, cfg.synonymsOn) };
@@ -458,10 +582,13 @@ export function reconcile(
       date,
       controlRef: "",
       controlDesc: "",
+      controlEntity: "",
       matchedField: "",
       score: 0,
       confidence: null,
       shared: [],
+      famShared: [],
+      busAligned: true,
       attested: "",
       performance: "",
       category: "out_of_scope",
@@ -475,21 +602,37 @@ export function reconcile(
     }
 
     openInScope++;
-    const issueToks = tokenize(issueDesc, cfg.synonymsOn);
-    const busToks = tokenize(business, cfg.synonymsOn);
 
-    let best = { idx: -1, field: "", score: 0, shared: [] as string[] };
+    // every issue text field against every control text field
+    const issueFields: { label: string; raw: string; toks: string[] }[] = [];
+    if (cfg.baseText) issueFields.push({ label: cfg.baseText, raw: issueDesc, toks: tokenize(issueDesc, cfg.synonymsOn) });
+    const impactRaw = str(r, cfg.baseText2);
+    if (cfg.baseText2 && impactRaw)
+      issueFields.push({ label: cfg.baseText2, raw: impactRaw, toks: tokenize(impactRaw, cfg.synonymsOn) });
+
+    let best = {
+      idx: -1,
+      field: "",
+      score: 0,
+      shared: [] as string[],
+      famShared: [] as string[],
+      aligned: true,
+    };
     controls.forEach((c, idx) => {
-      for (const f of c.fields) {
-        const t = textScore(issueToks, f.toks, issueDesc, f.raw);
-        let s = t.score;
-        // business-line alignment nudges borderline pairs over the line
-        if (busToks.length && c.entityToks.length && s >= 0.3) {
-          const { dice } = tokenSim(busToks, c.entityToks);
-          s = Math.min(0.98, s + 0.1 * dice);
-        }
-        if (s > best.score) {
-          best = { idx, field: f.label, score: s, shared: t.shared };
+      const aligned = busAligned(business, c.entity);
+      for (const cf of c.fields) {
+        for (const isf of issueFields) {
+          const t = riskScore(isf.toks, cf.toks, isf.raw, cf.raw);
+          if (t.score > best.score) {
+            best = {
+              idx,
+              field: `${isf.label} ↔ ${cf.label}`,
+              score: t.score,
+              shared: t.shared,
+              famShared: t.famShared,
+              aligned,
+            };
+          }
         }
       }
     });
@@ -498,7 +641,7 @@ export function reconcile(
       const c = controls[best.idx];
       matchedControls.add(best.idx);
       covered++;
-      const conf = confidenceOf(best.score, cfg);
+      const conf = confidenceOf(best.score, best.aligned, cfg);
       if (conf === "high") high++;
       else if (conf === "medium") medium++;
       else low++;
@@ -508,9 +651,12 @@ export function reconcile(
         confidence: conf,
         controlRef: c.ref,
         controlDesc: c.desc,
+        controlEntity: c.entity,
         matchedField: best.field,
         score: best.score,
         shared: best.shared,
+        famShared: best.famShared,
+        busAligned: best.aligned,
         attested: c.attested,
         performance: c.perf,
       });
@@ -573,9 +719,12 @@ export function exportResults(result: CoverageResult, cfg: ReconConfig) {
     Verdict: VERDICT_LABEL[r.category] + (r.scopeReason ? ` — ${r.scopeReason}` : ""),
     Confidence: r.confidence ? r.confidence.toUpperCase() : "",
     "Match %": r.category === "covered" ? Math.round(r.score * 100) : "",
+    "Business Lines Aligned": r.category === "covered" ? (r.busAligned ? "yes" : "NO — different business lines") : "",
     "Matched On": r.matchedField,
     "Shared Terms": r.shared.join(", "),
+    "Shared Risk Themes": r.famShared.join(", "),
     "Control Ref": r.controlRef,
+    "Control Entity": r.controlEntity,
     "Control Risk Description": r.controlDesc,
     Attested: r.attested,
     "Performance Detail": r.performance,
@@ -586,7 +735,7 @@ export function exportResults(result: CoverageResult, cfg: ReconConfig) {
     ["Ecap Recon — control-testing coverage report", ""],
     ["Run at", result.ranAt],
     ["Rule", ruleSentence(cfg)],
-    ["Confidence bands", `High ≥ ${cfg.thHigh} · Medium ≥ ${cfg.thMed} · floor ${cfg.thLow}`],
+    ["Confidence bands", `High ≥ ${cfg.thHigh} & aligned · Medium ≥ ${cfg.thMed} & aligned · Low ≥ ${cfg.thLow} · below = gap`],
     ["Synonym normalisation", cfg.synonymsOn ? "on" : "off"],
     ["", ""],
     ["Baseline rows", s.baselineRows],

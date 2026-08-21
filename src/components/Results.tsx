@@ -239,6 +239,14 @@ export default function Results({ result, cfg }: { result: CoverageResult; cfg: 
                         <p className="truncate text-[11px] text-ink-300" title={r.controlDesc}>
                           {r.controlDesc}
                         </p>
+                        {!r.busAligned && (
+                          <p
+                            className="mt-1 inline-flex items-center gap-1 rounded-sm border border-amber-400/40 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-amber-400"
+                            title={`Business lines differ: “${r.business || "—"}” vs “${r.controlEntity || "—"}” — capped at Low confidence, verify by hand`}
+                          >
+                            ≠ business line
+                          </p>
+                        )}
                       </>
                     )}
                   </td>
@@ -249,7 +257,11 @@ export default function Results({ result, cfg }: { result: CoverageResult; cfg: 
                     {r.category === "covered" ? (
                       <div
                         className="flex items-center gap-2"
-                        title={r.shared.length ? `shared terms: ${r.shared.join(", ")}` : undefined}
+                        title={
+                          r.shared.length || r.famShared.length
+                            ? `shared terms: ${r.shared.join(", ") || "—"}${r.famShared.length ? ` · risk themes: ${r.famShared.join(", ")}` : ""}`
+                            : undefined
+                        }
                       >
                         <span className="h-1.5 w-14 overflow-hidden rounded-full bg-ink-700">
                           <span
